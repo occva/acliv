@@ -795,9 +795,11 @@ body.sidebar-resizing * {
 }
 
 .back-btn {
-    width: 40px;
-    height: 40px;
-    border-color: transparent;
+    position: relative;
+    z-index: 2;
+    width: 36px;
+    height: 36px;
+    margin-left: -4px;
 }
 
 .back-btn:hover {
@@ -807,8 +809,8 @@ body.sidebar-resizing * {
 }
 
 .action-btn.back-btn > svg {
-    width: 24px;
-    height: 24px;
+    width: 20px;
+    height: 20px;
 }
 
 
@@ -1332,9 +1334,9 @@ html[data-runtime="desktop"][data-platform="macos"] .window-drag-region {
     top: 0;
     left: 76px;
     right: 164px;
-    z-index: 100;
+    z-index: 1;
     display: block;
-    height: 32px;
+    height: 6px;
     cursor: default;
     user-select: none;
     touch-action: none;
@@ -1987,7 +1989,7 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
     border-bottom: 1px solid var(--divider-color);
     display: flex;
     align-items: center;
-    gap: var(--space-4);
+    gap: var(--space-2);
     background: var(--bg-primary);
     position: sticky;
     top: 0;
@@ -2202,6 +2204,11 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
 }
 
 .conversation-item:hover {
+    background: var(--bg-secondary);
+    border-color: var(--border-color);
+}
+
+.conversation-item.preview-hover {
     background: var(--bg-secondary);
     border-color: var(--border-color);
 }
