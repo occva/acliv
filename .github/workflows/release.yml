@@ -193,6 +193,11 @@ jobs:
           shared-key: release-macos-${{ matrix.arch }}
           save-if: true
 
+      - name: Select Xcode for layered macOS icons
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
       - name: Install frontend dependencies
         run: npm ci --prefer-offline --no-audit
 

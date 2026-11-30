@@ -20,21 +20,24 @@
     message: `<path fill-rule="evenodd" d="M0 3.75C0 2.784.784 2 1.75 2h12.5c.966 0 1.75.784 1.75 1.75v8.5A1.75 1.75 0 0 1 14.25 14H1.75A1.75 1.75 0 0 1 0 12.25v-8.5Zm1.75-.25a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h12.5a.25.25 0 0 0 .25-.25v-8.5a.25.25 0 0 0-.25-.25H1.75ZM3.5 6.25a.75.75 0 0 1 .75-.75h7a.75.75 0 0 1 0 1.5h-7a.75.75 0 0 1-.75-.75Zm.75 2.25a.75.75 0 0 0 0 1.5h4a.75.75 0 0 0 0-1.5h-4Z"/>`,
     error: `<path fill-rule="evenodd" d="M8.22 1.754a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368L7.78 1.754ZM10.5 1.5a1.75 1.75 0 0 0-3 0L1.418 12.875A1.75 1.75 0 0 0 2.918 15h10.164a1.75 1.75 0 0 0 1.5-2.125L8.78 1.754ZM9 10.25a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0v2.5Zm-.75 3.25a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"/>`,
     clock: `<path fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM2.5 8a5.5 5.5 0 1 1 11 0A5.5 5.5 0 0 1 2.5 8Zm6.25-2.75a.75.75 0 0 0-1.5 0V8c0 .2.08.39.22.53l1.75 1.75a.75.75 0 1 0 1.06-1.06L8.75 7.69V5.25Z"/>`,
-    copy: `<path fill-rule="evenodd" d="M5 2.75A1.75 1.75 0 0 1 6.75 1h5.5A1.75 1.75 0 0 1 14 2.75v5.5A1.75 1.75 0 0 1 12.25 10h-5.5A1.75 1.75 0 0 1 5 8.25v-5.5Zm1.75-.25a.25.25 0 0 0-.25.25v5.5c0 .138.112.25.25.25h5.5a.25.25 0 0 0 .25-.25v-5.5a.25.25 0 0 0-.25-.25h-5.5ZM2 5.75C2 4.784 2.784 4 3.75 4a.75.75 0 0 1 0 1.5.25.25 0 0 0-.25.25v6.5c0 .138.112.25.25.25h6.5a.25.25 0 0 0 .25-.25.75.75 0 0 1 1.5 0A1.75 1.75 0 0 1 10.25 14h-6.5A1.75 1.75 0 0 1 2 12.25v-6.5Z"/>`,
+    copy: `<path d="M6 5.75A1.75 1.75 0 0 1 7.75 4h6.5A1.75 1.75 0 0 1 16 5.75v7.5A1.75 1.75 0 0 1 14.25 15h-6.5A1.75 1.75 0 0 1 6 13.25z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M3.75 12H3.5A1.5 1.5 0 0 1 2 10.5v-7A1.5 1.5 0 0 1 3.5 2h6A1.5 1.5 0 0 1 11 3.5v.25" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>`,
     terminal: `<path fill-rule="evenodd" d="M1.75 2A1.75 1.75 0 0 0 0 3.75v8.5C0 13.216.784 14 1.75 14h12.5A1.75 1.75 0 0 0 16 12.25v-8.5A1.75 1.75 0 0 0 14.25 2H1.75Zm0 1.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h12.5a.25.25 0 0 0 .25-.25v-8.5a.25.25 0 0 0-.25-.25H1.75Zm2.72 2.22a.75.75 0 0 1 1.06 0l1.75 1.75a.75.75 0 0 1 0 1.06L5.53 10.28a.75.75 0 1 1-1.06-1.06L5.69 8 4.47 6.78a.75.75 0 0 1 0-1.06ZM8 9.25a.75.75 0 0 1 .75-.75h2.75a.75.75 0 0 1 0 1.5H8.75A.75.75 0 0 1 8 9.25Z"/>`,
     folderOutline: `<g transform="scale(0.015625)"><path d="M919.68 949.12H103.68a96 96 0 0 1-96-96V167.04a96 96 0 0 1 96-96H384a95.36 95.36 0 0 1 72.96 33.92l56.32 64a33.28 33.28 0 0 0 24.32 10.88h378.88a96 96 0 0 1 96.64 96v576a96 96 0 0 1-93.44 97.28zM103.68 135.04a32 32 0 0 0-32 32v686.08a32 32 0 0 0 32 32h816a32.64 32.64 0 0 0 32-32v-576a32 32 0 0 0-32-32H540.8a99.2 99.2 0 0 1-74.24-33.28l-56.32-64a33.92 33.92 0 0 0-26.24-12.8z" fill="currentColor"></path><path d="M945.28 374.4H78.08a32 32 0 1 1 0-64h867.2a32 32 0 0 1 0 64z" fill="currentColor"></path></g>`,
     folderOpen: `<path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v8.5C0 12.216.784 13 1.75 13h8.518a1.75 1.75 0 0 0 1.626-1.102l1.757-4.393A1.75 1.75 0 0 0 12.026 5H7.5a.25.25 0 0 1-.2-.1l-.9-1.2A1.75 1.75 0 0 0 5 3H1.75a.25.25 0 0 1-.25-.25v0A.25.25 0 0 1 1.75 2.5H5a.25.25 0 0 1 .2.1l.9 1.2A1.75 1.75 0 0 0 7.5 4h4.526a3.25 3.25 0 0 1 3.019 4.458l-1.757 4.394A3.25 3.25 0 0 1 10.268 15H1.75A1.75 1.75 0 0 1 0 13.25v-10.5A1.75 1.75 0 0 1 1.75 1Z"/>`,
-    trash: `<path d="M6.5 1a1 1 0 0 0-.894.553L5.382 2H2.75a.75.75 0 0 0 0 1.5h.45l.632 9.49A1.75 1.75 0 0 0 5.577 14.5h4.846a1.75 1.75 0 0 0 1.745-1.51L12.8 3.5h.45a.75.75 0 0 0 0-1.5h-2.632l-.224-.447A1 1 0 0 0 9.5 1h-3Zm.276 1.5h2.448l.25.5h-2.948l.25-.5Zm-1.44 1.999h5.328l-.617 9.255a.25.25 0 0 1-.249.216H5.202a.25.25 0 0 1-.249-.216L4.336 4.5Zm1.414 1.25a.75.75 0 0 1 .75.75v4a.75.75 0 0 1-1.5 0v-4a.75.75 0 0 1 .75-.75Zm2.5 0a.75.75 0 0 1 .75.75v4a.75.75 0 0 1-1.5 0v-4a.75.75 0 0 1 .75-.75Z"/>`,
-    search: `<path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"/>`,
+    trash: `<path d="M10.3094 2.25002H13.6908C13.9072 2.24988 14.0957 2.24976 14.2737 2.27819C14.977 2.39049 15.5856 2.82915 15.9146 3.46084C15.9978 3.62073 16.0573 3.79961 16.1256 4.00494L16.2373 4.33984C16.2562 4.39653 16.2616 4.41258 16.2661 4.42522C16.4413 4.90933 16.8953 5.23659 17.4099 5.24964C17.4235 5.24998 17.44 5.25004 17.5001 5.25004H20.5001C20.9143 5.25004 21.2501 5.58582 21.2501 6.00004C21.2501 6.41425 20.9143 6.75004 20.5001 6.75004H3.5C3.08579 6.75004 2.75 6.41425 2.75 6.00004C2.75 5.58582 3.08579 5.25004 3.5 5.25004H6.50008C6.56013 5.25004 6.5767 5.24998 6.59023 5.24964C7.10488 5.23659 7.55891 4.90936 7.73402 4.42524C7.73863 4.41251 7.74392 4.39681 7.76291 4.33984L7.87452 4.00496C7.94281 3.79964 8.00233 3.62073 8.08559 3.46084C8.41453 2.82915 9.02313 2.39049 9.72643 2.27819C9.90445 2.24976 10.093 2.24988 10.3094 2.25002ZM9.00815 5.25004C9.05966 5.14902 9.10531 5.04404 9.14458 4.93548C9.1565 4.90251 9.1682 4.86742 9.18322 4.82234L9.28302 4.52292C9.37419 4.24941 9.39519 4.19363 9.41601 4.15364C9.52566 3.94307 9.72853 3.79686 9.96296 3.75942C10.0075 3.75231 10.067 3.75004 10.3553 3.75004H13.6448C13.9331 3.75004 13.9927 3.75231 14.0372 3.75942C14.2716 3.79686 14.4745 3.94307 14.5842 4.15364C14.605 4.19363 14.626 4.2494 14.7171 4.52292L14.8169 4.82216L14.8556 4.9355C14.8949 5.04405 14.9405 5.14902 14.992 5.25004H9.00815Z" fill-rule="evenodd"/><path d="M5.91509 8.45015C5.88754 8.03685 5.53016 7.72415 5.11686 7.7517C4.70357 7.77925 4.39086 8.13663 4.41841 8.54993L4.88186 15.5017C4.96736 16.7844 5.03642 17.8205 5.19839 18.6336C5.36679 19.4789 5.65321 20.185 6.2448 20.7385C6.8364 21.2919 7.55995 21.5308 8.4146 21.6425C9.23662 21.7501 10.275 21.7501 11.5606 21.75H12.4395C13.7251 21.7501 14.7635 21.7501 15.5856 21.6425C16.4402 21.5308 17.1638 21.2919 17.7554 20.7385C18.347 20.185 18.6334 19.4789 18.8018 18.6336C18.9638 17.8206 19.0328 16.7844 19.1183 15.5017L19.5818 8.54993C19.6093 8.13663 19.2966 7.77925 18.8833 7.7517C18.47 7.72415 18.1126 8.03685 18.0851 8.45015L17.6251 15.3493C17.5353 16.6971 17.4713 17.6349 17.3307 18.3406C17.1943 19.025 17.004 19.3873 16.7306 19.6431C16.4572 19.8989 16.083 20.0647 15.391 20.1552C14.6776 20.2485 13.7376 20.25 12.3868 20.25H11.6134C10.2626 20.25 9.32255 20.2485 8.60915 20.1552C7.91715 20.0647 7.54299 19.8989 7.26958 19.6431C6.99617 19.3873 6.80583 19.025 6.66948 18.3406C6.52892 17.6349 6.46489 16.6971 6.37503 15.3493L5.91509 8.45015Z"/><path d="M9.42546 10.2538C9.83762 10.2125 10.2052 10.5133 10.2464 10.9254L10.7464 15.9254C10.7876 16.3376 10.4869 16.7051 10.0747 16.7463C9.66256 16.7875 9.29503 16.4868 9.25381 16.0747L8.75381 11.0747C8.7126 10.6625 9.01331 10.295 9.42546 10.2538Z"/><path d="M14.5747 10.2538C14.9869 10.295 15.2876 10.6625 15.2464 11.0747L14.7464 16.0747C14.7052 16.4868 14.3376 16.7875 13.9255 16.7463C13.5133 16.7051 13.2126 16.3376 13.2538 15.9254L13.7538 10.9254C13.795 10.5133 14.1626 10.2125 14.5747 10.2538Z"/>`,
+    back: `<path fill-rule="evenodd" d="M11.9426 1.25h.1148c2.3084 0 4.1174 0 5.5289.18975 1.4447.19424 2.5848.59958 3.4796 1.49439.8948.89481 1.3001 2.03483 1.4944 3.47957C22.75 7.82519 22.75 9.63423 22.75 11.9426v.1148c0 2.3084 0 4.1174-.1897 5.5289-.1943 1.4447-.5996 2.5848-1.4944 3.4796-.8948.8948-2.0349 1.3001-3.4796 1.4944C16.1748 22.75 14.3658 22.75 12.0574 22.75h-.1148c-2.30837 0-4.11741 0-5.52889-.1897-1.44474-.1943-2.58476-.5996-3.47957-1.4944-.89481-.8948-1.30015-2.0349-1.49439-3.4796C1.24998 16.1748 1.25 14.3658 1.25 12.0574v-.1148c-.00001-2.30837-.00002-4.11741.18975-5.52889.19424-1.44474.59958-2.58476 1.49439-3.47957.89481-.89481 2.03483-1.30015 3.47957-1.49439C7.82519 1.24998 9.63423 1.25 11.9426 1.25ZM6.61358 2.92637c-1.27841.17188-2.04913.49877-2.61878 1.06843-.56966.56965-.89655 1.34037-1.06843 2.61878C2.75159 7.91356 2.75 9.62177 2.75 12c0 2.3782.00159 4.0864.17637 5.3864.17188 1.2784.49877 2.0491 1.06843 2.6188.56965.5697 1.34037.8966 2.61878 1.0684C7.91356 21.2484 9.62177 21.25 12 21.25c2.3782 0 4.0864-.0016 5.3864-.1764 1.2784-.1718 2.0491-.4987 2.6188-1.0684.5697-.5697.8966-1.3404 1.0684-2.6188.1748-1.3.1764-3.0082.1764-5.3864 0-2.37823-.0016-4.08644-.1764-5.38642-.1718-1.27841-.4987-2.04913-1.0684-2.61878-.5697-.56966-1.3404-.89655-2.6188-1.06843C16.0864 2.75159 14.3782 2.75 12 2.75c-2.37823 0-4.08644.00159-5.38642.17637ZM11.5303 8.46967c.2929.29289.2929.76777 0 1.06066L9.81066 11.25H16c.4142 0 .75.3358.75.75s-.3358.75-.75.75H9.81066l1.71964 1.7197c.2929.2929.2929.7677 0 1.0606-.2929.2929-.7677.2929-1.06063 0l-3-3c-.29289-.2929-.29289-.7677 0-1.0606l3-3c.29293-.29289.76773-.29289 1.06063 0Z"/>`,
+    close: `<path d="M18.4765 4.46976c.2929-.29283.7677-.29287 1.0606 0 .2927.29289.2927.7677 0 1.06055L13.0634 12.003l6.4668 6.4668c.2927.2928.2928.7677 0 1.0605-.2928.2929-.7676.2928-1.0605 0l-6.4668-6.4668-6.46585 6.4668c-.29285.2928-.76766.2927-1.06054 0-.29288-.2929-.29284-.7676 0-1.0605L10.9423 12.003 4.46967 5.53031c-.29289-.29289-.29289-.76765 0-1.06055.2929-.29283.76767-.29287 1.06055 0L12.0029 10.9424l6.4736-6.47264Z"/>`,
+    search: `<circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m10.5 10.5 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>`,
     empty_box: `<path d="M1.75 1h12.5c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 14.25 15H1.75A1.75 1.75 0 0 1 0 13.25V2.75C0 1.784.784 1 1.75 1ZM1.5 2.75v10.5c0 .138.112.25.25.25h12.5a.25.25 0 0 0 .25-.25V2.75a.25.25 0 0 0-.25-.25H1.75a.25.25 0 0 0-.25.25ZM8 4a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 8 4Zm0 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/>`,
-    database: `<path d="M8 1.25c-3.59 0-5.75 1.16-5.75 2.5v8.5c0 1.34 2.16 2.5 5.75 2.5s5.75-1.16 5.75-2.5v-8.5c0-1.34-2.16-2.5-5.75-2.5Zm0 1.5c2.91 0 4.25.84 4.25 1s-1.34 1-4.25 1-4.25-.84-4.25-1 1.34-1 4.25-1Zm-4.25 3.1c1.11.63 2.74.9 4.25.9s3.14-.27 4.25-.9v1.4c0 .16-1.34 1-4.25 1s-4.25-.84-4.25-1v-1.4Zm0 3.5c1.11.63 2.74.9 4.25.9s3.14-.27 4.25-.9v1.4c0 .16-1.34 1-4.25 1s-4.25-.84-4.25-1v-1.4Zm4.25 3.9c-2.91 0-4.25-.84-4.25-1v-1.4c1.11.63 2.74.9 4.25.9s3.14-.27 4.25-.9v1.4c0 .16-1.34 1-4.25 1Z"/>`,
+    database: `<path d="M9.7 1.5h-3.4l-.5 2.1a6.8 6.8 0 0 0-1.4.8l-2-.7-1.7 3 1.6 1.5a7 7 0 0 0 0 1.6L.7 11.3l1.7 3 2-.7c.4.3.9.6 1.4.8l.5 2.1h3.4l.5-2.1c.5-.2 1-.5 1.4-.8l2 .7 1.7-3-1.6-1.5a7 7 0 0 0 0-1.6l1.6-1.5-1.7-3-2 .7c-.4-.3-.9-.6-1.4-.8L9.7 1.5ZM8 11.2a2.4 2.4 0 1 1 0-4.8 2.4 2.4 0 0 1 0 4.8Z"/>`,
     refresh: `<path fill-rule="evenodd" d="M8 2.25a5.75 5.75 0 1 0 5.527 7.344.75.75 0 0 1 1.444.402A7.25 7.25 0 1 1 13.11 3.57v-1.32a.75.75 0 0 1 1.5 0v3.5a.75.75 0 0 1-.75.75h-3.5a.75.75 0 0 1 0-1.5h1.717A5.715 5.715 0 0 0 8 2.25Z"/>`,
     info: `<path fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM2.5 8a5.5 5.5 0 1 1 11 0A5.5 5.5 0 0 1 2.5 8ZM8 6.75a.75.75 0 0 1 .75.75v3a.75.75 0 0 1-1.5 0v-3A.75.75 0 0 1 8 6.75ZM8 5.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"/>`,
     dropdown_arrow: `<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M12.78 6.22a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L3.22 7.28a.75.75 0 0 1 1.06-1.06L8 9.94l3.72-3.72a.75.75 0 0 1 1.06 0Z"></path></svg>`
   };
 
   function getIcon(name: keyof typeof ICONS, size = 14) {
-    return `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="currentColor">${ICONS[name]}</svg>`;
+    const viewBox = name === 'trash' || name === 'back' || name === 'close' ? '0 0 24 24' : '0 0 16 16';
+    return `<svg width="${size}" height="${size}" viewBox="${viewBox}" fill="currentColor" shape-rendering="geometricPrecision">${ICONS[name]}</svg>`;
   }
 
   // ---- 本地类型（与旧 api.ts 同构，模板字段名不变）----
@@ -432,6 +435,7 @@
       seq: number;
       query: string;
   } | null>(null);
+  let visibleMessageTimestamps = $state<Record<string, boolean>>({});
   let hideFunctionCalls = $state(false);
   const initialShowProcessDetails = localStorage.getItem(PROCESS_DETAILS_STORAGE_KEY) !== 'hidden';
   let showProcessDetails = $state(initialShowProcessDetails);
@@ -766,7 +770,16 @@
   async function syncConversationFromRoute() {
     const sessionId = routeSessionId();
     if (!sessionId) {
-      goToConversationList('none');
+      const firstConversation = conversations[0];
+      if (firstConversation) {
+        await selectConversation(firstConversation.session_id, firstConversation.source_type, null, {
+          routeMode: isWebMode ? 'replace' : 'none',
+          restoreScroll: false,
+          scrollToBottom: true,
+        });
+      } else {
+        goToConversationList('none');
+      }
       return;
     }
 
@@ -781,6 +794,7 @@
       routeMode: 'none',
       restoreScroll: true,
     });
+
   }
 
   function handleBrowserPopState() {
@@ -1652,6 +1666,19 @@
       return `${current}${needsSingleNewline ? '\n' : '\n\n'}${next}`;
   }
 
+  function messageTimestampKey(seq: number): string {
+      return `${currentConversation?.source_type || ''}:${currentConversation?.session_id || ''}:${seq}`;
+  }
+
+  function toggleMessageTimestamp(seq: number) {
+      const key = messageTimestampKey(seq);
+      visibleMessageTimestamps[key] = !visibleMessageTimestamps[key];
+  }
+
+  function isMessageTimestampVisible(seq: number): boolean {
+      return !!visibleMessageTimestamps[messageTimestampKey(seq)];
+  }
+
   function normalizeMessageKind(message: ConversationMessageView): string {
       return message.kind?.trim() || 'message';
   }
@@ -1780,17 +1807,6 @@
       return activeSearchMatch.seq >= block.seqStart && activeSearchMatch.seq <= block.seqEnd;
   }
 
-  function getMessageBlockLabel(block: MessageBlock): string {
-      const role = block.role.toLowerCase();
-      if (isInstructionContextBlock(block)) return t('detail.startup_instructions');
-      if (block.kind === 'tool_group') return getToolGroupSummary(block);
-      if (block.kind !== 'message') return block.kind;
-      if (role === 'assistant') return t('detail.assistant');
-      if (role === 'developer') return t('detail.developer');
-      if (role === 'human' || role === 'user') return t('detail.user');
-      if (role === 'tool') return t('detail.tool');
-      return role ? role.charAt(0).toUpperCase() + role.slice(1) : t('detail.message');
-  }
 
   function getMessageBlockClass(block: MessageBlock): string {
       let base: string;
@@ -1897,13 +1913,6 @@
       return block.blocks ?? [];
   }
 
-  function getToolDetailNumber(block: MessageBlock): string {
-      if (block.seqStart === block.seqEnd) {
-          return `#${block.seqStart + 1}`;
-      }
-
-      return `#${block.seqStart + 1}-${block.seqEnd + 1}`;
-  }
 
   function scrollActiveSearchMatchIntoView() {
       setTimeout(() => {
@@ -3258,9 +3267,9 @@
                 <button class="provider-menu-tool" onclick={toggleTheme} type="button" role="menuitem">
                     <span class="icon-inline" aria-hidden="true">
                         {#if theme === 'light'}
-                            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M9.598 1.591a.75.75 0 01.785-.175 7 7 0 11-8.967 8.967.75.75 0 01.961-.96 5.5 5.5 0 007.046-7.046.75.75 0 01.175-.786zm1.616 1.945a7 7 0 01-7.678 7.678 5.5 5.5 0 107.678-7.678z"></path></svg>
+                            <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M12 1.25a1 1 0 0 1 1 1V4a1 1 0 1 1-2 0V2.25a1 1 0 0 1 1-1ZM12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10ZM12 19a1 1 0 0 1 1 1v1.75a1 1 0 1 1-2 0V20a1 1 0 0 1 1-1ZM4.22 3.66a1 1 0 0 1 1.42 0l1.24 1.23a1 1 0 0 1-1.42 1.42L4.22 5.07a1 1 0 0 1 0-1.41ZM17.12 16.56a1 1 0 0 1 1.41 0l1.25 1.24a1 1 0 0 1-1.42 1.42l-1.24-1.25a1 1 0 0 1 0-1.41ZM1.25 12a1 1 0 0 1 1-1H4a1 1 0 1 1 0 2H2.25a1 1 0 0 1-1-1Zm18 0a1 1 0 0 1 1-1H22a1 1 0 1 1 0 2h-1.75a1 1 0 0 1-1-1ZM4.22 20.34a1 1 0 0 1 0-1.42l1.24-1.24a1 1 0 0 1 1.42 1.42l-1.24 1.24a1 1 0 0 1-1.42 0ZM17.12 7.44a1 1 0 0 1 0-1.41l1.24-1.25a1 1 0 0 1 1.42 1.42l-1.25 1.24a1 1 0 0 1-1.41 0Z"/></svg>
                         {:else}
-                            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M8 12a4 4 0 100-8 4 4 0 000 8zM8 0a.5.5 0 01.5.5v2a.5.5 0 01-1 0v-2A.5.5 0 018 0zm0 13a.5.5 0 01.5.5v2a.5.5 0 01-1 0v-2A.5.5 0 018 13zM2.343 2.343a.5.5 0 01.707 0l1.414 1.414a.5.5 0 01-.707.707L2.343 3.05a.5.5 0 010-.707zm11.314 8.486a.5.5 0 010 .707l-1.414 1.414a.5.5 0 01-.707-.707l1.414-1.414a.5.5 0 01.707 0zM12.914 2.343a.5.5 0 010 .707l-1.414 1.414a.5.5 0 01-.707-.707L12.914 3.05a.5.5 0 010-.707zM3.05 12.207a.5.5 0 01.707 0l1.414 1.414a.5.5 0 01-.707.707L3.05 12.914a.5.5 0 010-.707zM13 8a.5.5 0 01.5-.5h2a.5.5 0 010 1h-2A.5.5 0 0113 8zM0 8a.5.5 0 01.5-.5h2a.5.5 0 010 1h-2A.5.5 0 010 8z"></path></svg>
+                            <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M11.02 2.8A9.5 9.5 0 1 0 21.2 13a7.8 7.8 0 0 1-10.18-10.2Z"/></svg>
                         {/if}
                     </span>
                     <span>{t('common.theme.toggle')}</span>
@@ -3336,9 +3345,9 @@
 
      <div class="view" class:active={currentView === 'detail'} id="detailView">
      <div class="view-header">
-             <button class="btn-secondary" id="backBtn" onclick={() => goToConversationList()} type="button">
-                 {t('actions.back')}
-             </button>
+            <button class="action-btn back-btn" id="backBtn" onclick={() => goToConversationList()} type="button" aria-label={t('actions.back')} title={t('actions.back')}>
+                {@html getIcon('back', 24)}
+            </button>
               <h2>{selectedSession ? sessionTitle(selectedSession) : currentConversation?.title || t('common.conversation')}</h2>
              {#if currentConversation}
                  <div class="view-header-actions">
@@ -3464,53 +3473,33 @@
                     class:process-details-hidden={!renderedProcessDetails}
                     bind:this={messagesContainerElement}
                 >
-                    {#each getMountedConversationBlocks(currentConversation.blocks) as block, i}
+                    {#each getMountedConversationBlocks(currentConversation.blocks) as block}
                         {#if isToolGroupBlock(block)}
                             <details
                                 class={`message message-collapsible ${getMessageBlockClass(block)}`}
                                 class:process-detail={!isFinalAnswerBlock(block)}
                             >
-                                <summary class="tool-group-summary">
+                                <summary class="tool-group-summary" onclick={() => toggleMessageTimestamp(block.seqStart)}>
                                     <div class="tool-group-summary-main">
                                         <div class="tool-group-summary-copy">
                                             <span class="tool-group-title">{getToolGroupSummary(block)}</span>
-                                            {#if block.timestamp}
-                                                <span class="message-ts">{block.timestamp}</span>
-                                            {/if}
                                         </div>
                                     </div>
                                 </summary>
                                 <div class="tool-group-body">
                                     {#each getToolGroupChildren(block) as toolBlock}
                                         <details class={`message message-collapsible message-in-tool-group ${getMessageBlockClass(toolBlock)}`}>
-                                            <summary class="message-header">
+                                            <summary class="message-header" onclick={() => toggleMessageTimestamp(toolBlock.seqStart)}>
                                                 <div class="message-header-main">
-                                                    <span class="message-role">{getMessageBlockLabel(toolBlock)}</span>
-                                                    <span class="message-number">{getToolDetailNumber(toolBlock)}</span>
                                                     {#if toolBlock.name}
                                                         <span class="tool-call-name">{toolBlock.name}</span>
                                                     {/if}
                                                 </div>
-                                                <div class="message-header-side">
-                                                    {#if toolBlock.timestamp}
-                                                        <span class="message-ts">{toolBlock.timestamp}</span>
-                                                    {/if}
-                                                </div>
                                             </summary>
                                             <div class="message-collapsible-body">
-                                                <div class="message-collapsible-meta-row">
-                                                    {#if toolBlock.callId}
-                                                        <div class="tool-call-meta">{t('detail.call_id')}: {toolBlock.callId}</div>
-                                                    {/if}
-                                                    <button
-                                                        class="inline-icon-btn"
-                                                        onclick={() => copyText(toolBlock.content, keyMessage('toast.message_copied'))}
-                                                        type="button"
-                                                        title={t('detail.copy_message')}
-                                                    >
-                                                        {@html getIcon('copy', 14)}
-                                                    </button>
-                                                </div>
+                                                {#if toolBlock.callId}
+                                                    <div class="tool-call-meta">{t('detail.call_id')}: {toolBlock.callId}</div>
+                                                {/if}
                                                 {#if isRawTextBlock(toolBlock)}
                                                     <pre class="message-content message-raw-content">{toolBlock.content}</pre>
                                                 {:else if MarkdownComponent}
@@ -3518,59 +3507,32 @@
                                                 {:else}
                                                     <pre class="message-content message-raw-content">{toolBlock.content}</pre>
                                                 {/if}
+                                                {#if isMessageTimestampVisible(toolBlock.seqStart) && toolBlock.timestamp}
+                                                    <div class="message-footer"><span class="message-ts">{toolBlock.timestamp}</span></div>
+                                                {/if}
                                             </div>
                                         </details>
                                     {/each}
                                 </div>
                             </details>
+                                {#if isMessageTimestampVisible(block.seqStart) && block.timestamp}
+                                    <div class="message-footer"><span class="message-ts">{block.timestamp}</span></div>
+                                {/if}
                         {:else if isCollapsibleBlock(block)}
                             <details
                                 class={`message message-collapsible ${getMessageBlockClass(block)}`}
                                 class:process-detail={!isFinalAnswerBlock(block)}
                             >
-                                <summary class="message-header">
+                                <summary class="message-header" onclick={() => toggleMessageTimestamp(block.seqStart)}>
                                     <div class="message-header-main">
-                                        <span class="message-role">{getMessageBlockLabel(block)}</span>
-                                        <span class="message-number">#{i + 1}</span>
                                         {#if block.name}
                                             <span class="tool-call-name">{block.name}</span>
                                         {/if}
                                     </div>
-                                    <div class="message-header-side">
-                                        {#if block.timestamp}
-                                            <span class="message-ts">{block.timestamp}</span>
-                                        {/if}
-                                        {#if block.kind === 'thinking'}
-                                            <button
-                                                class="inline-icon-btn message-copy-btn"
-                                                onclick={(event) => {
-                                                    event.preventDefault();
-                                                    event.stopPropagation();
-                                                    void copyText(block.content, keyMessage('toast.message_copied'));
-                                                }}
-                                                type="button"
-                                                title={t('detail.copy_message')}
-                                            >
-                                                {@html getIcon('copy', 14)}
-                                            </button>
-                                        {/if}
-                                    </div>
                                 </summary>
                                 <div class="message-collapsible-body">
-                                    {#if block.kind !== 'thinking'}
-                                    <div class="message-collapsible-meta-row">
-                                        {#if block.callId}
-                                            <div class="tool-call-meta">{t('detail.call_id')}: {block.callId}</div>
-                                        {/if}
-                                        <button
-                                            class="inline-icon-btn"
-                                            onclick={() => copyText(block.content, keyMessage('toast.message_copied'))}
-                                            type="button"
-                                            title={t('detail.copy_message')}
-                                        >
-                                            {@html getIcon('copy', 14)}
-                                        </button>
-                                    </div>
+                                    {#if block.kind !== 'thinking' && block.callId}
+                                        <div class="tool-call-meta">{t('detail.call_id')}: {block.callId}</div>
                                     {/if}
                                     {#if isRawTextBlock(block)}
                                         <pre class="message-content message-raw-content">{block.content}</pre>
@@ -3578,6 +3540,9 @@
                                         <MarkdownComponent content={block.content} />
                                     {:else}
                                         <pre class="message-content message-raw-content">{block.content}</pre>
+                                    {/if}
+                                    {#if isMessageTimestampVisible(block.seqStart) && block.timestamp}
+                                        <div class="message-footer"><span class="message-ts">{block.timestamp}</span></div>
                                     {/if}
                                 </div>
                             </details>
@@ -3588,33 +3553,24 @@
                                 class:search-hit={isBlockSearchMatch(block)}
                                 data-progress-anchor={isConversationProgressBlock(block) ? 'true' : undefined}
                                 data-progress-key={isConversationProgressBlock(block) ? getConversationProgressKey(block) : undefined}
+                                role="button"
+                                tabindex="0"
+                                onclick={() => toggleMessageTimestamp(block.seqStart)}
+                                onkeydown={(event) => {
+                                    if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                                        event.preventDefault();
+                                        toggleMessageTimestamp(block.seqStart);
+                                    }
+                                }}
                             >
-                                <div class="message-header">
-                                    <div class="message-header-main">
-                                        <span class="message-role">{getMessageBlockLabel(block)}</span>
-                                        <span class="message-number">#{i + 1}</span>
-                                        {#if block.name}
-                                            <span class="tool-call-name">{block.name}</span>
-                                        {/if}
-                                    </div>
-                                    <div class="message-header-side">
-                                        {#if block.timestamp}
-                                            <span class="message-ts">{block.timestamp}</span>
-                                        {/if}
-                                        <button
-                                            class="inline-icon-btn message-copy-btn"
-                                            onclick={() => copyText(block.content, keyMessage('toast.message_copied'))}
-                                            type="button"
-                                            title={t('detail.copy_message')}
-                                        >
-                                            {@html getIcon('copy', 14)}
-                                        </button>
-                                    </div>
-                                </div>
+                                {#if block.name}<div class="tool-call-name">{block.name}</div>{/if}
                                 {#if MarkdownComponent}
                                     <MarkdownComponent content={block.content} />
                                 {:else}
                                     <pre class="message-content message-raw-content">{block.content}</pre>
+                                {/if}
+                                {#if isMessageTimestampVisible(block.seqStart) && block.timestamp}
+                                    <div class="message-footer"><span class="message-ts">{block.timestamp}</span></div>
                                 {/if}
                             </div>
                         {/if}
@@ -3703,7 +3659,7 @@
               <input type="text" id="searchInput" placeholder={t('search.placeholder')}
                      bind:value={searchQuery} 
                      oninput={handleSearchInput} />
-              <button class="btn-close-search" onclick={closeSearch} type="button">ESC</button>
+              <button class="btn-close-search" onclick={closeSearch} type="button" aria-label={t('actions.cancel')} title={t('actions.cancel')}>{@html getIcon('close', 18)}</button>
           </div>
           <div class="search-filter-bar">
               <div class="search-filter-group">
@@ -3784,12 +3740,10 @@
           <div class="index-modal-header">
               <div class="index-modal-title">
                   <div class="index-modal-title-row">
-                      <span class:status-ok={searchIndexStatus?.ready} class="index-status-dot"></span>
-                      <h3>{t('index.title')}</h3>
                       <span class="index-status-text">{indexStatusText}</span>
                   </div>
               </div>
-              <button class="btn-close-search" onclick={closeIndexModal} type="button">ESC</button>
+              <button class="btn-close-search" onclick={closeIndexModal} type="button" aria-label={t('actions.cancel')} title={t('actions.cancel')}>{@html getIcon('close', 18)}</button>
           </div>
 
           <div class="index-tab-bar">

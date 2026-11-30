@@ -37,6 +37,15 @@ npm install
 npm exec tauri dev
 ```
 
+macOS 正式版打包需要 Xcode 26 或更新版本。打包前会自动将
+`src-tauri/icons/AppIcon.icon` 编译为 `Assets.car`，并通过 `CFBundleIconName`
+使用系统分层图标，避免旧位图在新版 macOS 中被缩小并套上灰色底板。
+旧版 macOS 继续使用 `icon.icns`，Windows 图标不受影响。仅编译图标资源可运行：
+
+```bash
+bash scripts/prepare-macos-icon.sh
+```
+
 启动 Web 模式：
 
 ```bash

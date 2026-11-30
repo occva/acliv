@@ -465,8 +465,13 @@ body.sidebar-resizing * {
 }
 
 .provider-menu-tool:hover {
-    background: var(--bg-hover);
+    background: transparent;
     color: var(--text-primary);
+}
+
+.provider-menu-tool .icon-inline svg {
+    width: 18px;
+    height: 18px;
 }
 
 .provider-menu-tool > span:last-child {
@@ -788,6 +793,24 @@ body.sidebar-resizing * {
     color: var(--text-primary);
     border-color: var(--border-light);
 }
+
+.back-btn {
+    width: 40px;
+    height: 40px;
+    border-color: transparent;
+}
+
+.back-btn:hover {
+    background: transparent;
+    color: var(--text-primary);
+    border-color: transparent;
+}
+
+.action-btn.back-btn > svg {
+    width: 24px;
+    height: 24px;
+}
+
 
 .process-toggle-icon {
     display: inline-flex;
@@ -1322,7 +1345,7 @@ html[data-runtime="desktop"][data-platform="macos"] .sidebar {
 }
 
 html[data-runtime="desktop"][data-platform="macos"] #listView {
-    padding-top: 32px;
+    padding-top: 0;
 }
 
 
@@ -1692,15 +1715,31 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
 }
 
 .btn-close-search {
-    min-height: 28px;
-    background: var(--bg-tertiary);
-    border: 1px solid var(--border-color);
+    width: 36px;
+    height: 36px;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border: 1px solid transparent;
     border-radius: var(--radius-sm);
-    padding: 0 var(--space-2);
+    padding: 0;
     color: var(--text-muted);
-    font-size: 11px;
     cursor: pointer;
 }
+
+.btn-close-search:hover {
+    color: var(--text-primary);
+    background: transparent;
+    border-color: transparent;
+}
+
+.btn-close-search svg {
+    width: 24px;
+    height: 24px;
+}
+
 
 .search-filter-bar {
     display: flex;
@@ -2227,7 +2266,7 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
 .conversation-detail {
     flex: 1;
     overflow-y: auto;
-    padding: var(--space-6) var(--space-6) 48px 80px;
+    padding: var(--space-2) var(--space-6) 32px 80px;
     scroll-behavior: smooth;
 }
 
@@ -2376,8 +2415,8 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
 }
 
 .conversation-header {
-    margin: 0 auto var(--space-8);
-    padding: var(--space-1) var(--space-1) var(--space-6);
+    margin: 0 auto var(--space-4);
+    padding: 0 var(--space-1) var(--space-4);
     background: transparent;
     border: none;
     border-bottom: 1px solid var(--divider-color);
@@ -2437,6 +2476,23 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
 
 .icon-inline svg {
     display: block;
+    shape-rendering: geometricPrecision;
+}
+
+.action-btn > svg,
+.inline-icon-btn > svg,
+.btn-danger > svg,
+.btn-danger .icon-inline > svg,
+.sidebar-search-trigger .icon-inline > svg {
+    width: 18px;
+    height: 18px;
+    shape-rendering: geometricPrecision;
+}
+
+.code-header .copy-btn svg {
+    width: 15px;
+    height: 15px;
+    shape-rendering: geometricPrecision;
 }
 
 .folder-info-icon {
@@ -2701,7 +2757,7 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
 
 .messages-container::after {
     content: "";
-    flex: 0 0 max(32px, calc(100vh - 220px));
+    flex: 0 0 32px;
     pointer-events: none;
 }
 
@@ -2956,58 +3012,14 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
     white-space: nowrap;
 }
 
-.message-copy-btn {
-    width: 24px;
-    height: 24px;
-    opacity: 0;
-    border-color: transparent;
-    background: transparent;
+.message-footer {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: var(--space-2);
 }
 
-.message:hover .message-copy-btn,
-.message-copy-btn:focus {
-    opacity: 1;
-}
 
-.message-role {
-    font-weight: 600;
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--text-muted);
-}
 
-.user-message .message-role,
-.assistant-message .message-role {
-    color: var(--text-muted);
-}
-
-.tool-call-message .message-role {
-    color: var(--accent-blue);
-    text-transform: none;
-    letter-spacing: 0.2px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-}
-
-.tool-result-message .message-role {
-    color: var(--accent-green);
-    text-transform: none;
-    letter-spacing: 0.2px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-}
-
-.instruction-message .message-role {
-    color: var(--accent-yellow);
-}
-
-.developer-message .message-role {
-    color: var(--accent-yellow);
-}
-
-.message-number {
-    color: var(--text-muted);
-    font-size: 10px;
-}
 
 .tool-call-name {
     font-size: 12px;

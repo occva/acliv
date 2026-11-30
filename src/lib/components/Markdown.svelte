@@ -10,8 +10,8 @@
 
   type MermaidModule = typeof import('mermaid');
 
-  const COPY_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 15h-7.5A1.75 1.75 0 0 1 0 13.25Z"/><path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25H1.75ZM3.5 6.25a.75.75 0 0 1 .75-.75h7a.75.75 0 0 1 0 1.5h-7a.75.75 0 0 1-.75-.75Zm.75 2.25a.75.75 0 0 0 0 1.5h4a.75.75 0 0 0 0-1.5h-4Z"/></svg>`;
-  const CHECK_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"/></svg>`;
+  const COPY_ICON = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h3"/></svg>`;
+  const CHECK_ICON = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg>`;
 
   let container: HTMLDivElement | undefined;
   let mermaidApi: MermaidModule['default'] | null = null;
@@ -56,9 +56,10 @@
                 <span class="code-lang">mermaid</span>
                 <button class="copy-btn"
                         type="button"
+                        title="Copy code"
+                        aria-label="Copy code"
                         data-code="${encodedContent}">
                   ${COPY_ICON}
-                  <span>COPY</span>
                 </button>
               </div>
               <div class="mermaid-diagram" data-mermaid="${encodedContent}"></div>
@@ -94,9 +95,10 @@
               <span class="code-lang">${validLanguage}</span>
               <button class="copy-btn"
                       type="button"
+                      title="Copy code"
+                      aria-label="Copy code"
                       data-code="${encodedContent}">
                 ${COPY_ICON}
-                <span>COPY</span>
               </button>
             </div>
             <pre><code class="hljs language-${validLanguage}">${highlighted || ' '}</code></pre>
@@ -195,7 +197,6 @@
     if (target) {
       event.preventDefault();
       event.stopPropagation();
-
       const btn = target as HTMLButtonElement;
       const encodedCode = btn.getAttribute('data-code') || '';
       const code = decodeURIComponent(encodedCode);
@@ -207,7 +208,7 @@
 
       navigator.clipboard.writeText(code).then(() => {
         const originalHTML = btn.innerHTML;
-        btn.innerHTML = `${CHECK_ICON} <span>COPIED</span>`;
+        btn.innerHTML = CHECK_ICON;
         btn.classList.add('copied');
 
         setTimeout(() => {
