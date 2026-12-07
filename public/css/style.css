@@ -3054,6 +3054,8 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
 
 .message {
     position: relative;
+    min-width: 0;
+    max-width: 100%;
     border: none;
     border-radius: 0;
     overflow: visible;
@@ -3337,7 +3339,7 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
 
 .message-content {
     padding: 0;
-    overflow-x: visible;
+    overflow-wrap: anywhere;
     text-align: left;
     line-height: 1.7;
     font-size: 15px;
