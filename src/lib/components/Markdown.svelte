@@ -1,17 +1,16 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { mount, unmount, tick } from 'svelte';
   import { Marked } from 'marked';
   import hljs from 'highlight.js/lib/common';
   import powershell from 'highlight.js/lib/languages/powershell';
   import dos from 'highlight.js/lib/languages/dos';
   import DOMPurify from 'dompurify';
+  import CodeCopyButton from './CodeCopyButton.svelte';
 
   let { content = "" } = $props<{ content: string }>();
 
   type MermaidModule = typeof import('mermaid');
 
-  const COPY_ICON = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h3"/></svg>`;
-  const CHECK_ICON = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg>`;
 
   let container: HTMLDivElement | undefined;
   let mermaidApi: MermaidModule['default'] | null = null;
@@ -54,13 +53,7 @@
             <div class="mermaid-block-wrapper">
               <div class="code-header">
                 <span class="code-lang">mermaid</span>
-                <button class="copy-btn"
-                        type="button"
-                        title="Copy code"
-                        aria-label="Copy code"
-                        data-code="${encodedContent}">
-                  ${COPY_ICON}
-                </button>
+                <span class="code-copy-control" data-code="${encodedContent}"></span>
               </div>
               <div class="mermaid-diagram" data-mermaid="${encodedContent}"></div>
             </div>
@@ -93,13 +86,7 @@
           <div class="code-block-wrapper">
             <div class="code-header">
               <span class="code-lang">${validLanguage}</span>
-              <button class="copy-btn"
-                      type="button"
-                      title="Copy code"
-                      aria-label="Copy code"
-                      data-code="${encodedContent}">
-                ${COPY_ICON}
-              </button>
+              <span class="code-copy-control" data-code="${encodedContent}"></span>
             </div>
             <pre><code class="hljs language-${validLanguage}">${highlighted || ' '}</code></pre>
           </div>
@@ -189,56 +176,27 @@
 
   $effect(() => {
     htmlContent;
-    void tick().then(() => renderMermaidDiagrams());
+    let cancelled = false;
+    const copyButtons: ReturnType<typeof mount>[] = [];
+    void tick().then(() => {
+      if (cancelled || !container) return;
+      for (const target of container.querySelectorAll<HTMLElement>('.code-copy-control[data-code]')) {
+        copyButtons.push(mount(CodeCopyButton, {
+          target,
+          props: { code: decodeURIComponent(target.dataset.code!) },
+        }));
+      }
+      void renderMermaidDiagrams();
+    });
+    return () => {
+      cancelled = true;
+      renderToken++;
+      for (const button of copyButtons) void unmount(button);
+    };
   });
-
-  function handleClick(event: MouseEvent) {
-    const target = (event.target as HTMLElement).closest('.copy-btn');
-    if (target) {
-      event.preventDefault();
-      event.stopPropagation();
-      const btn = target as HTMLButtonElement;
-      const encodedCode = btn.getAttribute('data-code') || '';
-      const code = decodeURIComponent(encodedCode);
-
-      if (!navigator.clipboard) {
-        console.error('Clipboard API not available');
-        return;
-      }
-
-      navigator.clipboard.writeText(code).then(() => {
-        const originalHTML = btn.innerHTML;
-        btn.innerHTML = CHECK_ICON;
-        btn.classList.add('copied');
-
-        setTimeout(() => {
-          btn.innerHTML = originalHTML;
-          btn.classList.remove('copied');
-        }, 2000);
-      }).catch(err => {
-        console.error('Failed to copy text: ', err);
-      });
-    }
-  }
-
-  function handleKeyDown(event: KeyboardEvent) {
-    if (event.key === 'Enter' || event.key === ' ') {
-      const target = (event.target as HTMLElement).closest('.copy-btn');
-      if (target) {
-        handleClick(event as unknown as MouseEvent);
-      }
-    }
-  }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div class="message-content" 
-     role="button" 
-     tabindex="-1"
-     aria-label="Markdown content"
-     bind:this={container}
-     onclick={handleClick}
-     onkeydown={handleKeyDown}>
+<div class="message-content" bind:this={container}>
   {@html htmlContent}
 </div>
 

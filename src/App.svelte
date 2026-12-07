@@ -12,33 +12,13 @@
     type TranslationKey,
     type TranslationParams,
   } from './lib/i18n';
+  import {
+    ArrowLeft, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert,
+    Clock, Copy, Database, Folder, FolderOpen, FolderSearch, Inbox, Info, ListFilter,
+    LoaderCircle, MessageSquare, Moon, RotateCcw, RotateCw, Save, Search, Settings,
+    Sun, Terminal, Trash2, X,
+  } from '@lucide/svelte';
 
-  // --- Icons from Legacy app.js ---
-  const ICONS = {
-    project: `<path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.22 5.55 1 5 1H1.75Z"/>`,
-    conversation: `<path fill-rule="evenodd" d="M1.75 2.5a.75.75 0 0 0 0 1.5h10.5a.75.75 0 0 0 0-1.5H1.75Zm0 5a.75.75 0 0 0 0 1.5h6a.75.75 0 0 0 0-1.5h-6ZM.5 15.5l3-3h10.75a1.75 1.75 0 0 0 1.75-1.75v-9A1.75 1.75 0 0 0 14.25 0H1.75A1.75 1.75 0 0 0 0 1.75v13.75Z"/>`,
-    message: `<path fill-rule="evenodd" d="M0 3.75C0 2.784.784 2 1.75 2h12.5c.966 0 1.75.784 1.75 1.75v8.5A1.75 1.75 0 0 1 14.25 14H1.75A1.75 1.75 0 0 1 0 12.25v-8.5Zm1.75-.25a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h12.5a.25.25 0 0 0 .25-.25v-8.5a.25.25 0 0 0-.25-.25H1.75ZM3.5 6.25a.75.75 0 0 1 .75-.75h7a.75.75 0 0 1 0 1.5h-7a.75.75 0 0 1-.75-.75Zm.75 2.25a.75.75 0 0 0 0 1.5h4a.75.75 0 0 0 0-1.5h-4Z"/>`,
-    error: `<path fill-rule="evenodd" d="M8.22 1.754a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368L7.78 1.754ZM10.5 1.5a1.75 1.75 0 0 0-3 0L1.418 12.875A1.75 1.75 0 0 0 2.918 15h10.164a1.75 1.75 0 0 0 1.5-2.125L8.78 1.754ZM9 10.25a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0v2.5Zm-.75 3.25a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"/>`,
-    clock: `<path fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM2.5 8a5.5 5.5 0 1 1 11 0A5.5 5.5 0 0 1 2.5 8Zm6.25-2.75a.75.75 0 0 0-1.5 0V8c0 .2.08.39.22.53l1.75 1.75a.75.75 0 1 0 1.06-1.06L8.75 7.69V5.25Z"/>`,
-    copy: `<path d="M6 5.75A1.75 1.75 0 0 1 7.75 4h6.5A1.75 1.75 0 0 1 16 5.75v7.5A1.75 1.75 0 0 1 14.25 15h-6.5A1.75 1.75 0 0 1 6 13.25z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M3.75 12H3.5A1.5 1.5 0 0 1 2 10.5v-7A1.5 1.5 0 0 1 3.5 2h6A1.5 1.5 0 0 1 11 3.5v.25" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>`,
-    terminal: `<path fill-rule="evenodd" d="M1.75 2A1.75 1.75 0 0 0 0 3.75v8.5C0 13.216.784 14 1.75 14h12.5A1.75 1.75 0 0 0 16 12.25v-8.5A1.75 1.75 0 0 0 14.25 2H1.75Zm0 1.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h12.5a.25.25 0 0 0 .25-.25v-8.5a.25.25 0 0 0-.25-.25H1.75Zm2.72 2.22a.75.75 0 0 1 1.06 0l1.75 1.75a.75.75 0 0 1 0 1.06L5.53 10.28a.75.75 0 1 1-1.06-1.06L5.69 8 4.47 6.78a.75.75 0 0 1 0-1.06ZM8 9.25a.75.75 0 0 1 .75-.75h2.75a.75.75 0 0 1 0 1.5H8.75A.75.75 0 0 1 8 9.25Z"/>`,
-    folderOutline: `<g transform="scale(0.015625)"><path d="M919.68 949.12H103.68a96 96 0 0 1-96-96V167.04a96 96 0 0 1 96-96H384a95.36 95.36 0 0 1 72.96 33.92l56.32 64a33.28 33.28 0 0 0 24.32 10.88h378.88a96 96 0 0 1 96.64 96v576a96 96 0 0 1-93.44 97.28zM103.68 135.04a32 32 0 0 0-32 32v686.08a32 32 0 0 0 32 32h816a32.64 32.64 0 0 0 32-32v-576a32 32 0 0 0-32-32H540.8a99.2 99.2 0 0 1-74.24-33.28l-56.32-64a33.92 33.92 0 0 0-26.24-12.8z" fill="currentColor"></path><path d="M945.28 374.4H78.08a32 32 0 1 1 0-64h867.2a32 32 0 0 1 0 64z" fill="currentColor"></path></g>`,
-    folderOpen: `<path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v8.5C0 12.216.784 13 1.75 13h8.518a1.75 1.75 0 0 0 1.626-1.102l1.757-4.393A1.75 1.75 0 0 0 12.026 5H7.5a.25.25 0 0 1-.2-.1l-.9-1.2A1.75 1.75 0 0 0 5 3H1.75a.25.25 0 0 1-.25-.25v0A.25.25 0 0 1 1.75 2.5H5a.25.25 0 0 1 .2.1l.9 1.2A1.75 1.75 0 0 0 7.5 4h4.526a3.25 3.25 0 0 1 3.019 4.458l-1.757 4.394A3.25 3.25 0 0 1 10.268 15H1.75A1.75 1.75 0 0 1 0 13.25v-10.5A1.75 1.75 0 0 1 1.75 1Z"/>`,
-    trash: `<path d="M10.3094 2.25002H13.6908C13.9072 2.24988 14.0957 2.24976 14.2737 2.27819C14.977 2.39049 15.5856 2.82915 15.9146 3.46084C15.9978 3.62073 16.0573 3.79961 16.1256 4.00494L16.2373 4.33984C16.2562 4.39653 16.2616 4.41258 16.2661 4.42522C16.4413 4.90933 16.8953 5.23659 17.4099 5.24964C17.4235 5.24998 17.44 5.25004 17.5001 5.25004H20.5001C20.9143 5.25004 21.2501 5.58582 21.2501 6.00004C21.2501 6.41425 20.9143 6.75004 20.5001 6.75004H3.5C3.08579 6.75004 2.75 6.41425 2.75 6.00004C2.75 5.58582 3.08579 5.25004 3.5 5.25004H6.50008C6.56013 5.25004 6.5767 5.24998 6.59023 5.24964C7.10488 5.23659 7.55891 4.90936 7.73402 4.42524C7.73863 4.41251 7.74392 4.39681 7.76291 4.33984L7.87452 4.00496C7.94281 3.79964 8.00233 3.62073 8.08559 3.46084C8.41453 2.82915 9.02313 2.39049 9.72643 2.27819C9.90445 2.24976 10.093 2.24988 10.3094 2.25002ZM9.00815 5.25004C9.05966 5.14902 9.10531 5.04404 9.14458 4.93548C9.1565 4.90251 9.1682 4.86742 9.18322 4.82234L9.28302 4.52292C9.37419 4.24941 9.39519 4.19363 9.41601 4.15364C9.52566 3.94307 9.72853 3.79686 9.96296 3.75942C10.0075 3.75231 10.067 3.75004 10.3553 3.75004H13.6448C13.9331 3.75004 13.9927 3.75231 14.0372 3.75942C14.2716 3.79686 14.4745 3.94307 14.5842 4.15364C14.605 4.19363 14.626 4.2494 14.7171 4.52292L14.8169 4.82216L14.8556 4.9355C14.8949 5.04405 14.9405 5.14902 14.992 5.25004H9.00815Z" fill-rule="evenodd"/><path d="M5.91509 8.45015C5.88754 8.03685 5.53016 7.72415 5.11686 7.7517C4.70357 7.77925 4.39086 8.13663 4.41841 8.54993L4.88186 15.5017C4.96736 16.7844 5.03642 17.8205 5.19839 18.6336C5.36679 19.4789 5.65321 20.185 6.2448 20.7385C6.8364 21.2919 7.55995 21.5308 8.4146 21.6425C9.23662 21.7501 10.275 21.7501 11.5606 21.75H12.4395C13.7251 21.7501 14.7635 21.7501 15.5856 21.6425C16.4402 21.5308 17.1638 21.2919 17.7554 20.7385C18.347 20.185 18.6334 19.4789 18.8018 18.6336C18.9638 17.8206 19.0328 16.7844 19.1183 15.5017L19.5818 8.54993C19.6093 8.13663 19.2966 7.77925 18.8833 7.7517C18.47 7.72415 18.1126 8.03685 18.0851 8.45015L17.6251 15.3493C17.5353 16.6971 17.4713 17.6349 17.3307 18.3406C17.1943 19.025 17.004 19.3873 16.7306 19.6431C16.4572 19.8989 16.083 20.0647 15.391 20.1552C14.6776 20.2485 13.7376 20.25 12.3868 20.25H11.6134C10.2626 20.25 9.32255 20.2485 8.60915 20.1552C7.91715 20.0647 7.54299 19.8989 7.26958 19.6431C6.99617 19.3873 6.80583 19.025 6.66948 18.3406C6.52892 17.6349 6.46489 16.6971 6.37503 15.3493L5.91509 8.45015Z"/><path d="M9.42546 10.2538C9.83762 10.2125 10.2052 10.5133 10.2464 10.9254L10.7464 15.9254C10.7876 16.3376 10.4869 16.7051 10.0747 16.7463C9.66256 16.7875 9.29503 16.4868 9.25381 16.0747L8.75381 11.0747C8.7126 10.6625 9.01331 10.295 9.42546 10.2538Z"/><path d="M14.5747 10.2538C14.9869 10.295 15.2876 10.6625 15.2464 11.0747L14.7464 16.0747C14.7052 16.4868 14.3376 16.7875 13.9255 16.7463C13.5133 16.7051 13.2126 16.3376 13.2538 15.9254L13.7538 10.9254C13.795 10.5133 14.1626 10.2125 14.5747 10.2538Z"/>`,
-    back: `<path d="M10.5303 5.46967C10.8232 5.76256 10.8232 6.23744 10.5303 6.53033L5.81066 11.25H20C20.4142 11.25 20.75 11.5858 20.75 12C20.75 12.4142 20.4142 12.75 20 12.75H5.81066L10.5303 17.4697C10.8232 17.7626 10.8232 18.2374 10.5303 18.5303C10.2374 18.8232 9.76256 18.8232 9.46967 18.5303L3.46967 12.5303C3.17678 12.2374 3.17678 11.7626 3.46967 11.4697L9.46967 5.46967C9.76256 5.17678 10.2374 5.17678 10.5303 5.46967Z" fill-rule="evenodd"/>`,
-    close: `<path d="M18.4765 4.46976c.2929-.29283.7677-.29287 1.0606 0 .2927.29289.2927.7677 0 1.06055L13.0634 12.003l6.4668 6.4668c.2927.2928.2928.7677 0 1.0605-.2928.2929-.7676.2928-1.0605 0l-6.4668-6.4668-6.46585 6.4668c-.29285.2928-.76766.2927-1.06054 0-.29288-.2929-.29284-.7676 0-1.0605L10.9423 12.003 4.46967 5.53031c-.29289-.29289-.29289-.76765 0-1.06055.2929-.29283.76767-.29287 1.06055 0L12.0029 10.9424l6.4736-6.47264Z"/>`,
-    search: `<circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m10.5 10.5 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>`,
-    empty_box: `<path d="M1.75 1h12.5c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 14.25 15H1.75A1.75 1.75 0 0 1 0 13.25V2.75C0 1.784.784 1 1.75 1ZM1.5 2.75v10.5c0 .138.112.25.25.25h12.5a.25.25 0 0 0 .25-.25V2.75a.25.25 0 0 0-.25-.25H1.75a.25.25 0 0 0-.25.25ZM8 4a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 8 4Zm0 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/>`,
-    database: `<path d="M9.7 1.5h-3.4l-.5 2.1a6.8 6.8 0 0 0-1.4.8l-2-.7-1.7 3 1.6 1.5a7 7 0 0 0 0 1.6L.7 11.3l1.7 3 2-.7c.4.3.9.6 1.4.8l.5 2.1h3.4l.5-2.1c.5-.2 1-.5 1.4-.8l2 .7 1.7-3-1.6-1.5a7 7 0 0 0 0-1.6l1.6-1.5-1.7-3-2 .7c-.4-.3-.9-.6-1.4-.8L9.7 1.5ZM8 11.2a2.4 2.4 0 1 1 0-4.8 2.4 2.4 0 0 1 0 4.8Z"/>`,
-    refresh: `<path fill-rule="evenodd" d="M8 2.25a5.75 5.75 0 1 0 5.527 7.344.75.75 0 0 1 1.444.402A7.25 7.25 0 1 1 13.11 3.57v-1.32a.75.75 0 0 1 1.5 0v3.5a.75.75 0 0 1-.75.75h-3.5a.75.75 0 0 1 0-1.5h1.717A5.715 5.715 0 0 0 8 2.25Z"/>`,
-    info: `<path fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM2.5 8a5.5 5.5 0 1 1 11 0A5.5 5.5 0 0 1 2.5 8ZM8 6.75a.75.75 0 0 1 .75.75v3a.75.75 0 0 1-1.5 0v-3A.75.75 0 0 1 8 6.75ZM8 5.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"/>`,
-    dropdown_arrow: `<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M12.78 6.22a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L3.22 7.28a.75.75 0 0 1 1.06-1.06L8 9.94l3.72-3.72a.75.75 0 0 1 1.06 0Z"></path></svg>`
-  };
-
-  function getIcon(name: keyof typeof ICONS, size = 14) {
-    const viewBox = name === 'trash' || name === 'back' || name === 'close' ? '0 0 24 24' : '0 0 16 16';
-    return `<svg width="${size}" height="${size}" viewBox="${viewBox}" fill="currentColor" shape-rendering="geometricPrecision">${ICONS[name]}</svg>`;
-  }
 
   // ---- 本地类型（与旧 api.ts 同构，模板字段名不变）----
   interface SessionMeta {
@@ -133,7 +113,7 @@
   }
   type SearchTimeRange = 'all' | '7d' | '30d' | '90d';
   type SearchSort = 'relevance' | 'recent';
-  type IndexModalTab = 'overview' | 'sessions' | 'providers' | 'about';
+  type IndexModalTab = 'general' | 'overview' | 'sessions' | 'providers' | 'about';
   type UpdateStatus = 'idle' | 'checking' | 'available' | 'unknown' | 'current' | 'updating' | 'restarting' | 'error';
   type IndexLibraryItem = api.IndexedSession;
   type RouteMode = 'push' | 'replace' | 'none';
@@ -401,7 +381,7 @@
   let currentView = $state('list');
   let isSearchModalOpen = $state(false);
   let isIndexModalOpen = $state(false);
-  let indexModalTab = $state<IndexModalTab>('overview');
+  let indexModalTab = $state<IndexModalTab>('general');
   let searchQuery = $state('');
   let searchResults = $state<SearchResultLocal[]>([]);
   let searchIndexReady = $state(false);
@@ -2540,7 +2520,7 @@
 
   async function openIndexModal() {
       closeSearch();
-      indexModalTab = 'overview';
+      indexModalTab = 'general';
       isIndexModalOpen = true;
       isOtherIndexSourcesExpanded = false;
       isOtherProviderPathsExpanded = false;
@@ -2850,23 +2830,6 @@
       return Number.isNaN(date.getTime()) ? null : date;
   }
 
-  function formatRelativeTime(iso?: string): string {
-      if (!iso) return t('common.never');
-
-      const date = parseIndexDate(iso);
-      if (!date) return iso;
-      const diff = Date.now() - date.getTime();
-      if (Number.isNaN(diff)) return iso;
-      if (diff < 0) return t('common.just_now');
-
-      const minutes = Math.floor(diff / 60000);
-      if (minutes < 1) return t('common.just_now');
-      const formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
-      if (minutes < 60) return formatter.format(-minutes, 'minute');
-      const hours = Math.floor(minutes / 60);
-      if (hours < 24) return formatter.format(-hours, 'hour');
-      return formatter.format(-Math.floor(hours / 24), 'day');
-  }
 
   function formatIndexDateTime(iso?: string): string {
       const date = parseIndexDate(iso);
@@ -3086,11 +3049,6 @@
           ? getSessionById(currentConversation.session_id, currentConversation.source_type)
           : null,
   );
-  const indexStatusText = $derived(
-      searchIndexStatus?.ready
-          ? t('index.status.indexed', { relative: formatRelativeTime(searchIndexStatus.lastIndexedAt) })
-          : t('index.status.unavailable'),
-  );
   const indexSessionPreviewCount = $derived(indexLibraryItems.length);
   const indexLibraryPageCount = $derived(
       Math.max(1, Math.ceil(indexLibraryTotalCount / INDEX_LIBRARY_PAGE_SIZE)),
@@ -3126,9 +3084,9 @@
 <div class="auth-shell">
   <button class="action-btn auth-theme-toggle" onclick={toggleTheme} type="button" title={t('common.theme.toggle')}>
       {#if theme === 'light'}
-        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M9.598 1.591a.75.75 0 01.785-.175 7 7 0 11-8.967 8.967.75.75 0 01.961-.96 5.5 5.5 0 007.046-7.046.75.75 0 01.175-.786zm1.616 1.945a7 7 0 01-7.678 7.678 5.5 5.5 0 107.678-7.678z"></path></svg>
+        <Moon size={18} />
       {:else}
-        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M8 12a4 4 0 100-8 4 4 0 000 8zM8 0a.5.5 0 01.5.5v2a.5.5 0 01-1 0v-2A.5.5 0 018 0zm0 13a.5.5 0 01.5.5v2a.5.5 0 01-1 0v-2A.5.5 0 018 13zM2.343 2.343a.5.5 0 01.707 0l1.414 1.414a.5.5 0 01-.707.707L2.343 3.05a.5.5 0 010-.707zm11.314 8.486a.5.5 0 010 .707l-1.414 1.414a.5.5 0 01-.707-.707l1.414-1.414a.5.5 0 01.707 0zM12.914 2.343a.5.5 0 010 .707l-1.414 1.414a.5.5 0 01-.707-.707l1.414-1.414a.5.5 0 01.707 0zM3.05 12.207a.5.5 0 01.707 0l1.414 1.414a.5.5 0 01-.707.707L3.05 12.914a.5.5 0 010-.707zM13 8a.5.5 0 01.5.5h2a.5.5 0 010-1h-2A.5.5 0 0113 8zM0 8a.5.5 0 01.5-.5h2a.5.5 0 010 1h-2A.5.5 0 010 8z"></path></svg>
+        <Sun size={18} />
       {/if}
   </button>
   <div class="auth-card">
@@ -3162,7 +3120,7 @@
   <aside class="sidebar" style={`width: ${sidebarWidth}px`}>
     <div class="sidebar-project-toolbar">
         <button class="sidebar-search-trigger" id="openSearchBtn" onclick={openSearch} type="button">
-            <span class="icon-inline" aria-hidden="true">{@html getIcon('search', 16)}</span>
+            <span class="icon-inline" aria-hidden="true"><Search size={16} /></span>
             <span>{t('search.placeholder')}</span>
         </button>
     </div>
@@ -3177,7 +3135,7 @@
                      type="button">
                     <span class="project-item-main">
                         <span class="project-item-icon" aria-hidden="true">
-                            {@html getIcon('folderOutline', 15)}
+                            <Folder size={15} />
                         </span>
                         <span class="project-name">{getProjectListLabel(project.name)}</span>
                     </span>
@@ -3243,7 +3201,7 @@
                         }}
                     >
                         <span>{t('common.other_count', { count: otherSourceOptions().length })}</span>
-                        <span class="dropdown-arrow" aria-hidden="true">{@html ICONS.dropdown_arrow}</span>
+                        <span class="dropdown-arrow" aria-hidden="true"><ChevronDown size={16} /></span>
                     </button>
                     {#if isOtherSourceOptionsExpanded}
                         <div class="provider-other-options">
@@ -3273,15 +3231,15 @@
                     type="button"
                     role="menuitem"
                 >
-                    <span class="icon-inline" aria-hidden="true">{@html getIcon('database', 16)}</span>
+                    <span class="icon-inline" aria-hidden="true"><Settings size={16} /></span>
                     <span>{t('index.title')}</span>
                 </button>
                 <button class="provider-menu-tool" onclick={toggleTheme} type="button" role="menuitem">
                     <span class="icon-inline" aria-hidden="true">
                         {#if theme === 'light'}
-                            <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M12 1.25a1 1 0 0 1 1 1V4a1 1 0 1 1-2 0V2.25a1 1 0 0 1 1-1ZM12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10ZM12 19a1 1 0 0 1 1 1v1.75a1 1 0 1 1-2 0V20a1 1 0 0 1 1-1ZM4.22 3.66a1 1 0 0 1 1.42 0l1.24 1.23a1 1 0 0 1-1.42 1.42L4.22 5.07a1 1 0 0 1 0-1.41ZM17.12 16.56a1 1 0 0 1 1.41 0l1.25 1.24a1 1 0 0 1-1.42 1.42l-1.24-1.25a1 1 0 0 1 0-1.41ZM1.25 12a1 1 0 0 1 1-1H4a1 1 0 1 1 0 2H2.25a1 1 0 0 1-1-1Zm18 0a1 1 0 0 1 1-1H22a1 1 0 1 1 0 2h-1.75a1 1 0 0 1-1-1ZM4.22 20.34a1 1 0 0 1 0-1.42l1.24-1.24a1 1 0 0 1 1.42 1.42l-1.24 1.24a1 1 0 0 1-1.42 0ZM17.12 7.44a1 1 0 0 1 0-1.41l1.24-1.25a1 1 0 0 1 1.42 1.42l-1.25 1.24a1 1 0 0 1-1.41 0Z"/></svg>
+                            <Moon size={18} />
                         {:else}
-                            <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M11.02 2.8A9.5 9.5 0 1 0 21.2 13a7.8 7.8 0 0 1-10.18-10.2Z"/></svg>
+                            <Sun size={18} />
                         {/if}
                     </span>
                     <span>{t('common.theme.toggle')}</span>
@@ -3302,7 +3260,7 @@
                 <strong>{sourceLabel}</strong>
                 <small>{t('common.count.sessions', { count: stats.conversations_count })} · {t('common.count.messages', { count: stats.messages_count })}</small>
             </span>
-            <span class="dropdown-arrow">{@html ICONS.dropdown_arrow}</span>
+            <span class="dropdown-arrow"><ChevronDown size={16} /></span>
         </button>
       </div>
     </div>
@@ -3333,7 +3291,7 @@
          <div class="conversations-list" id="conversationsList">
             {#if conversations.length === 0}
                <div class="empty-state">
-                   {@html ICONS.empty_box}
+                   <Inbox size={48} />
                    <h3>{t('detail.no_conversations')}</h3>
                </div>
             {:else}
@@ -3346,8 +3304,8 @@
                             {/if}
                         </div>
                         <div class="conversation-meta">
-                            <span class="meta-item">{@html getIcon('conversation', 12)} {t('common.count.messages', { count: conv.message_count })}</span>
-                            <span class="meta-item">{@html getIcon('clock', 12)} {conv.date}</span>
+                            <span class="meta-item"><MessageSquare size={12} /> {t('common.count.messages', { count: conv.message_count })}</span>
+                            <span class="meta-item"><Clock size={12} /> {conv.date}</span>
                         </div>
                     </button>
                {/each}
@@ -3358,32 +3316,36 @@
      <div class="view" class:active={currentView === 'detail'} id="detailView">
      <div class="view-header">
             <button class="action-btn back-btn" id="backBtn" onclick={() => goToConversationList()} type="button" aria-label={t('actions.back')} title={t('actions.back')}>
-                {@html getIcon('back', 24)}
+                <ArrowLeft size={16} />
             </button>
-              <h2>{selectedSession ? sessionTitle(selectedSession) : currentConversation?.title || t('common.conversation')}</h2>
+              <h2 title={selectedSession ? sessionTitle(selectedSession) : currentConversation?.title || t('common.conversation')}>{selectedSession ? sessionTitle(selectedSession) : currentConversation?.title || t('common.conversation')}</h2>
              {#if currentConversation}
                  <div class="view-header-actions">
                      <button
                         class="action-btn process-toggle-btn"
-                        class:collapsed={!showProcessDetails}
+                        class:active={showProcessDetails}
                         onclick={toggleProcessDetails}
                         type="button"
-                        aria-pressed={!showProcessDetails}
-                        aria-label={showProcessDetails ? t('detail.hide_process') : t('detail.show_process')}
+                        aria-pressed={showProcessDetails}
+                        aria-label={t('detail.process_details')}
                         title={showProcessDetails ? t('detail.hide_process') : t('detail.show_process')}
                      >
-                        <span class="process-toggle-icon" class:expanded={showProcessDetails} aria-hidden="true">
-                            {@html ICONS.dropdown_arrow}
-                        </span>
+                        <ListFilter size={16} />
                      </button>
-                     <button class="action-btn" onclick={openSearch} type="button">
-                        {@html getIcon('search', 16)}
+                     <button
+                         class="action-btn detail-refresh-btn"
+                         type="button"
+                         onclick={() => void refreshCurrentConversation()}
+                         disabled={isConversationRefreshing}
+                         aria-label={t('detail.refresh_current')}
+                         title={t('detail.refresh_current')}
+                     >
+                         <span class="icon-inline" class:refresh-icon-spinning={isConversationRefreshing} aria-hidden="true">
+                             <RotateCw size={16} />
+                         </span>
                      </button>
-                    <button class="btn-danger" onclick={openDeleteDialog} type="button" disabled={isDeleting || !canDeleteSession(selectedSession)}>
-                        <span class="icon-inline" aria-hidden="true">
-                            {@html getIcon('trash', 15)}
-                        </span>
-                        <span>{isDeleting ? t('actions.deleting') : t('actions.delete')}</span>
+                    <button class="action-btn detail-delete-btn" onclick={openDeleteDialog} type="button" disabled={isDeleting || !canDeleteSession(selectedSession)} aria-label={isDeleting ? t('actions.deleting') : t('actions.delete_session')} title={t('actions.delete_session')}>
+                        <Trash2 size={16} />
                     </button>
                 </div>
             {/if}
@@ -3396,12 +3358,11 @@
         >
             {#if currentConversation}
                 <div class="conversation-header" bind:this={conversationHeaderElement}>
-                    <h3>{selectedSession ? sessionTitle(selectedSession) : currentConversation.title}</h3>
                     <div class="conversation-info">
                         {#if showSessionIds}
-                            <span>{@html getIcon('message', 12)} {t('common.id')}: {currentConversation.session_id}</span>
+                            <span><MessageSquare size={12} /> {t('common.id')}: {currentConversation.session_id}</span>
                         {/if}
-                        <span>{@html getIcon('clock', 12)} {currentConversation.timestamp || t('common.na')}</span>
+                        <span><Clock size={12} /> {currentConversation.timestamp || t('common.na')}</span>
                         {#if sessionWorkspaceDir(selectedSession)}
                             <div class="menu-anchor project-menu-anchor">
                                 <button
@@ -3411,7 +3372,7 @@
                                     onclick={toggleProjectMenu}
                                 >
                                     <span class="icon-inline folder-info-icon" aria-hidden="true">
-                                        {@html getIcon('folderOpen', 13)}
+                                        <FolderOpen size={13} />
                                     </span>
                                     <span>{baseName(sessionWorkspaceDir(selectedSession))}</span>
                                 </button>
@@ -3439,7 +3400,7 @@
                                         type="button"
                                         title={t('detail.copy_resume_command')}
                                     >
-                                        {@html getIcon('copy', 14)}
+                                        <Copy size={14} />
                                     </button>
                                     {#if !isWebMode}
                                         <div class="menu-anchor">
@@ -3450,7 +3411,7 @@
                                                 aria-expanded={isTerminalMenuOpen}
                                                 onclick={toggleTerminalMenu}
                                             >
-                                                {@html getIcon('terminal', 14)}
+                                                <Terminal size={14} />
                                             </button>
                                             <div class="hover-menu" class:show-menu={isTerminalMenuOpen}>
                                                 {#if isMacDesktop}
@@ -3618,9 +3579,7 @@
                             {#if hoveredConversationProgressKey === anchor.key}
                                 <span class="detail-progress-preview" aria-hidden="true">
                                     <span class="detail-progress-preview-label">{anchor.preview}</span>
-                                    <svg class="detail-progress-preview-icon" viewBox="0 0 16 16" fill="none">
-                                        <path d="M4 2.75A1.75 1.75 0 0 1 5.75 1h4.5A1.75 1.75 0 0 1 12 2.75v11l-4-2.4-4 2.4v-11Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                                    </svg>
+                                    <Bookmark class="detail-progress-preview-icon" size={16} />
                                 </span>
                             {/if}
                         </button>
@@ -3628,30 +3587,18 @@
                 </div>
             </div>
         {/if}
-        <button
-            class="detail-refresh-fab"
-            type="button"
-            onclick={() => void refreshCurrentConversation()}
-            disabled={isConversationRefreshing}
-            title={t('detail.refresh_current')}
-        >
-            <span class="icon-inline" class:fab-icon-spinning={isConversationRefreshing} aria-hidden="true">
-                {@html getIcon('refresh', 16)}
-            </span>
-        </button>
      {/if}
 
   <div class="refresh-toast" class:show={showToast}>
       <div class="refresh-content" class:syncing={toastType === 'syncing'} class:success={toastType === 'success'} class:error={toastType === 'error'}>
           {#if toastType === 'syncing'}
-              <svg class="spinner-small" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 12a9 9 0 1 1-6.219-8.56"></path>
-              </svg>
+              <LoaderCircle class="spinner-small" size={14} />
+              <span>{resolveMessage(toastMessage)}</span>
+          {:else if toastType === 'error'}
+              <CircleAlert size={14} />
               <span>{resolveMessage(toastMessage)}</span>
           {:else}
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M20 6 9 17 4 12"></path>
-              </svg>
+              <Check size={14} />
               <span>{resolveMessage(toastMessage)}</span>
           {/if}
       </div>
@@ -3667,11 +3614,11 @@
       <div class="search-container">
            <!-- svelte-ignore a11y_no_noninteractive_element_interactions a11y_no_static_element_interactions -->
           <div class="search-input-wrapper" role="button" tabindex="0" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-              {@html getIcon('search', 16)}
+              <Search size={16} />
               <input type="text" id="searchInput" placeholder={t('search.placeholder')}
                      bind:value={searchQuery} 
                      oninput={handleSearchInput} />
-              <button class="btn-close-search" onclick={closeSearch} type="button" aria-label={t('actions.cancel')} title={t('actions.cancel')}>{@html getIcon('close', 18)}</button>
+              <button class="btn-close-search" onclick={closeSearch} type="button" aria-label={t('actions.cancel')} title={t('actions.cancel')}><X size={18} /></button>
           </div>
           <div class="search-filter-bar">
               <div class="search-filter-group">
@@ -3697,7 +3644,7 @@
                           <option value="relevance">{t('search.relevance')}</option>
                           <option value="recent">{t('search.recent')}</option>
                       </select>
-                      <span class="search-filter-select-arrow" aria-hidden="true">{@html ICONS.dropdown_arrow}</span>
+                      <span class="search-filter-select-arrow" aria-hidden="true"><ChevronDown size={16} /></span>
                   </label>
                   {#if currentProject}
                       <label class="search-filter-select">
@@ -3709,7 +3656,7 @@
                               <option value="all">{t('search.all_projects')}</option>
                               <option value="current">{t('search.current_project')}</option>
                           </select>
-                          <span class="search-filter-select-arrow" aria-hidden="true">{@html ICONS.dropdown_arrow}</span>
+                          <span class="search-filter-select-arrow" aria-hidden="true"><ChevronDown size={16} /></span>
                       </label>
                   {/if}
               </div>
@@ -3730,8 +3677,8 @@
                               <div class="conversation-snippet search-snippet">{@html result.snippet}</div>
                           {/if}
                            <div class="conversation-meta">
-                                <span class="meta-item">{@html getIcon('project', 12)} {result.project}</span>
-                                <span class="meta-item">{@html getIcon('clock', 12)} {result.date}</span>
+                                <span class="meta-item"><Folder size={12} /> {result.project}</span>
+                                <span class="meta-item"><Clock size={12} /> {result.date}</span>
                            </div>
                       </button>
                   {/each}
@@ -3748,65 +3695,73 @@
       onclick={handleIndexModalBackdropClick}
       onkeydown={(e) => e.key === 'Escape' && closeIndexModal()}
   >
-      <div class="index-modal-card">
-          <div class="index-modal-header">
-              <div class="index-modal-title">
-                  <div class="index-modal-title-row">
-                      <span class="index-status-text">{indexStatusText}</span>
-                  </div>
+      <div class="index-modal-card" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
+          <div class="settings-layout">
+          <aside class="settings-sidebar">
+              <h3 id="settings-title">{t('index.title')}</h3>
+          <nav class="index-tab-bar" aria-label={t('index.title')}>
+              <button class="index-tab-btn" class:active={indexModalTab === 'general'} aria-current={indexModalTab === 'general' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('general')}>
+                  <Settings size={16} /><span>{t('index.general')}</span>
+              </button>
+              <button class="index-tab-btn" class:active={indexModalTab === 'overview'} aria-current={indexModalTab === 'overview' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('overview')}>
+                  <Database size={16} /><span>{t('index.overview')}</span>
+              </button>
+              <button class="index-tab-btn" class:active={indexModalTab === 'sessions'} aria-current={indexModalTab === 'sessions' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('sessions')}>
+                  <MessageSquare size={16} /><span>{t('index.indexed_sessions')}</span>
+              </button>
+              <button class="index-tab-btn" class:active={indexModalTab === 'providers'} aria-current={indexModalTab === 'providers' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('providers')}>
+                  <Folder size={16} /><span>{t('index.provider_paths')}</span>
+              </button>
+              <button class="index-tab-btn" class:active={indexModalTab === 'about'} aria-current={indexModalTab === 'about' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('about')}>
+                  <Info size={16} /><span>{t('about.title')}</span>
+              </button>
+          </nav>
+          </aside>
+          <div class="settings-main">
+              <header class="settings-page-heading">
+                  <h4>{t(indexModalTab === 'general' ? 'index.general' : indexModalTab === 'overview' ? 'index.overview' : indexModalTab === 'sessions' ? 'index.indexed_sessions' : indexModalTab === 'providers' ? 'index.provider_paths' : 'about.title')}</h4>
+                  <button class="btn-close-search" onclick={closeIndexModal} type="button" aria-label={t('actions.cancel')} title={t('actions.cancel')}><X size={18} /></button>
+              </header>
+          <div class="settings-content">
+          {#if indexModalTab === 'general'}
+              <div class="settings-scroll-area settings-general">
+                  <section class="settings-group" aria-label={t('index.general')}>
+                      <div class="settings-row">
+                          <span>{t('index.language')}</span>
+                          <div class="settings-language-control">
+                              <select
+                                  class="settings-language-select"
+                                  aria-label={t('index.language')}
+                                  value={locale}
+                                  onchange={(event) => updateLocale(event.currentTarget.value as Locale)}
+                              >
+                                  <option value="zh">{t('index.locale.zh')}</option>
+                                  <option value="en">{t('index.locale.en')}</option>
+                              </select>
+                              <ChevronDown size={14} />
+                          </div>
+                      </div>
+                      <button class="index-switch-btn" class:active={compactProjectPaths} type="button" role="switch" aria-checked={compactProjectPaths} onclick={toggleCompactProjectPaths}>
+                          <span class="settings-row-copy"><span>{t('index.compact_paths')}</span><small>{t('index.compact_paths_hint')}</small></span>
+                          <span class="index-switch-track" aria-hidden="true"><span class="index-switch-thumb"></span></span>
+                      </button>
+                      <button class="index-switch-btn" class:active={hideFunctionCalls} type="button" role="switch" aria-checked={hideFunctionCalls} onclick={toggleHideFunctionCalls}>
+                          <span class="settings-row-copy"><span>{t('index.hide_tool_calls')}</span><small>{t('index.hide_tool_calls_hint')}</small></span>
+                          <span class="index-switch-track" aria-hidden="true"><span class="index-switch-thumb"></span></span>
+                      </button>
+                      <button class="index-switch-btn" class:active={showSessionIds} type="button" role="switch" aria-checked={showSessionIds} onclick={toggleShowSessionIds}>
+                          <span class="settings-row-copy"><span>{t('index.show_session_ids')}</span><small>{t('index.show_session_ids_hint')}</small></span>
+                          <span class="index-switch-track" aria-hidden="true"><span class="index-switch-thumb"></span></span>
+                      </button>
+                  </section>
               </div>
-              <button class="btn-close-search" onclick={closeIndexModal} type="button" aria-label={t('actions.cancel')} title={t('actions.cancel')}>{@html getIcon('close', 18)}</button>
-          </div>
-
-          <div class="index-tab-bar">
-              <button
-                  class="index-tab-btn"
-                  class:active={indexModalTab === 'overview'}
-                  type="button"
-                  onclick={() => void setIndexModalTab('overview')}
-              >
-                  {t('index.overview')}
-              </button>
-              <button
-                  class="index-tab-btn"
-                  class:active={indexModalTab === 'sessions'}
-                  type="button"
-                  onclick={() => void setIndexModalTab('sessions')}
-              >
-                  {t('index.indexed_sessions')}
-              </button>
-              <button
-                  class="index-tab-btn"
-                  class:active={indexModalTab === 'providers'}
-                  type="button"
-                  onclick={() => void setIndexModalTab('providers')}
-              >
-                  {t('index.provider_paths')}
-              </button>
-              <button
-                  class="index-tab-btn"
-                  class:active={indexModalTab === 'about'}
-                  type="button"
-                  onclick={() => void setIndexModalTab('about')}
-              >
-                  {t('about.title')}
-              </button>
-          </div>
-
-          {#if indexModalTab === 'overview'}
-              <div class="index-modal-summary">
+          {:else if indexModalTab === 'overview'}
+              <div class="settings-scroll-area index-modal-summary">
                   <div class="index-summary-card">
                       <span class="index-summary-label">{t('index.database')}</span>
                       <span class="index-summary-value">{searchIndexStatus?.dbPath || t('common.unavailable')}</span>
                   </div>
                   <div class="index-summary-grid">
-                      <div class="index-summary-card">
-                          <span class="index-summary-label">{t('index.sync_status')}</span>
-                          <strong>{indexSyncText}</strong>
-                          {#if searchIndexSyncInfo?.message}
-                              <span class="index-summary-subtle">{resolveMessage(searchIndexSyncInfo.message)}</span>
-                          {/if}
-                      </div>
                       <div class="index-summary-card">
                           <span class="index-summary-label">{t('index.projects')}</span>
                           <strong>{searchIndexStatus?.projectsCount ?? 0}</strong>
@@ -3823,28 +3778,22 @@
                           <span class="index-summary-label">{t('index.database_size')}</span>
                           <strong>{formatBytes(searchIndexStatus?.dbSizeBytes)}</strong>
                       </div>
-                      <div class="index-summary-card">
-                          <span class="index-summary-label">{t('index.last_indexed')}</span>
-                          <div class="index-summary-hover">
-                              <span class="index-summary-hover-chip">{t('index.status')}</span>
-                              <div class="index-summary-tooltip">
-                                  <div class="index-summary-tooltip-row">
-                                      <span>{t('index.last_success')}</span>
-                                      <strong>{formatIndexDateTime(searchIndexStatus?.lastSuccessfulSyncAt)}</strong>
-                                  </div>
-                                  <div class="index-summary-tooltip-row">
-                                      <span>{t('index.last_error')}</span>
-                                      <strong>{formatIndexDateTime(searchIndexStatus?.lastErrorAt)}</strong>
-                                  </div>
-                              </div>
-                          </div>
-                          <strong>{formatIndexDateTime(searchIndexStatus?.lastIndexedAt)}</strong>
-                      </div>
-                      <div class="index-summary-card">
-                          <span class="index-summary-label">{t('index.errors')}</span>
-                          <strong>{searchIndexStatus?.errorCount ?? 0}</strong>
-                      </div>
                   </div>
+                  <section class="index-health-card" aria-label={t('index.sync_status')}>
+                      <div class="index-health-status">
+                          <span class="index-summary-label">{t('index.sync_status')}</span>
+                          <strong>{indexSyncText}</strong>
+                      </div>
+                      {#if searchIndexSyncInfo?.message}
+                          <p class="index-summary-subtle">{resolveMessage(searchIndexSyncInfo.message)}</p>
+                      {/if}
+                      <dl class="index-health-details">
+                          <div><dt>{t('index.last_indexed')}</dt><dd>{formatIndexDateTime(searchIndexStatus?.lastIndexedAt)}</dd></div>
+                          <div><dt>{t('index.last_success')}</dt><dd>{formatIndexDateTime(searchIndexStatus?.lastSuccessfulSyncAt)}</dd></div>
+                          <div><dt>{t('index.last_error')}</dt><dd>{formatIndexDateTime(searchIndexStatus?.lastErrorAt)}</dd></div>
+                          <div><dt>{t('index.errors')}</dt><dd>{searchIndexStatus?.errorCount ?? 0}</dd></div>
+                      </dl>
+                  </section>
                   {#if searchIndexStatus?.sources?.length}
                       <div class="index-source-grid">
                           {#each groupedIndexSourceStats() as source, index}
@@ -3857,7 +3806,7 @@
                                       onclick={() => isOtherIndexSourcesExpanded = !isOtherIndexSourcesExpanded}
                                   >
                                       <span>{t('common.other_count', { count: otherIndexSourceStats().length })}</span>
-                                      <span class="dropdown-arrow" aria-hidden="true">{@html ICONS.dropdown_arrow}</span>
+                                      <span class="dropdown-arrow" aria-hidden="true"><ChevronDown size={16} /></span>
                                   </button>
                               {/if}
                               {#if index < primaryIndexSourceStats().length || isOtherIndexSourcesExpanded}
@@ -3882,70 +3831,10 @@
                       <button class="index-action-btn" type="button" onclick={() => runSearchIndexAction('rebuild')} disabled={isIndexActionRunning}>
                           {t('actions.rebuild')}
                       </button>
-                      <div class="index-locale-switch" role="group" aria-label={t('index.language')}>
-                          <span class="index-locale-label">{t('index.language')}</span>
-                          <div class="index-locale-segments">
-                              <button
-                                  class="index-locale-btn"
-                                  class:active={locale === 'zh'}
-                                  type="button"
-                                  onclick={() => updateLocale('zh')}
-                              >
-                                  {t('index.locale.zh')}
-                              </button>
-                              <button
-                                  class="index-locale-btn"
-                                  class:active={locale === 'en'}
-                                  type="button"
-                                  onclick={() => updateLocale('en')}
-                              >
-                                  {t('index.locale.en')}
-                              </button>
-                          </div>
-                      </div>
-                      <button
-                          class="index-switch-btn"
-                          class:active={compactProjectPaths}
-                          type="button"
-                          role="switch"
-                          aria-checked={compactProjectPaths}
-                          onclick={toggleCompactProjectPaths}
-                      >
-                          <span class="index-switch-label">{t('index.compact_paths')}</span>
-                          <span class="index-switch-track" aria-hidden="true">
-                              <span class="index-switch-thumb"></span>
-                          </span>
-                      </button>
-                      <button
-                          class="index-switch-btn"
-                          class:active={hideFunctionCalls}
-                          type="button"
-                          role="switch"
-                          aria-checked={hideFunctionCalls}
-                          onclick={toggleHideFunctionCalls}
-                      >
-                          <span class="index-switch-label">{t('index.hide_tool_calls')}</span>
-                          <span class="index-switch-track" aria-hidden="true">
-                              <span class="index-switch-thumb"></span>
-                          </span>
-                      </button>
-                      <button
-                          class="index-switch-btn"
-                          class:active={showSessionIds}
-                          type="button"
-                          role="switch"
-                          aria-checked={showSessionIds}
-                          onclick={toggleShowSessionIds}
-                      >
-                          <span class="index-switch-label">{t('index.show_session_ids')}</span>
-                          <span class="index-switch-track" aria-hidden="true">
-                              <span class="index-switch-thumb"></span>
-                          </span>
-                      </button>
                   </div>
               </div>
           {:else if indexModalTab === 'providers'}
-              <div class="provider-path-section">
+              <div class="settings-scroll-area provider-path-section">
                   <div class="provider-path-list">
                       {#if isProviderPathsLoading}
                           <div class="index-library-empty">{t('index.loading_provider_paths')}</div>
@@ -3962,7 +3851,7 @@
                                       onclick={() => isOtherProviderPathsExpanded = !isOtherProviderPathsExpanded}
                                   >
                                       <span>{t('common.other_count', { count: otherProviderPaths().length })}</span>
-                                      <span class="dropdown-arrow" aria-hidden="true">{@html ICONS.dropdown_arrow}</span>
+                                      <span class="dropdown-arrow" aria-hidden="true"><ChevronDown size={16} /></span>
                                   </button>
                               {/if}
                               <div
@@ -3972,6 +3861,7 @@
                                   <div class="provider-path-head">
                                       <div class="provider-path-title">
                                           <strong>{providerDisplayName(provider.providerId)}</strong>
+                                          <img class="provider-path-logo" src={providerIconSrc(provider.providerId)} alt="" />
                                       </div>
                                       <div class="provider-path-badges">
                                           <span class="provider-path-badge">{providerPathSourceLabel(provider.source)}</span>
@@ -3994,45 +3884,55 @@
                                       />
                                       <div class="provider-path-actions">
                                           <button
-                                              class="index-action-btn"
+                                              class="index-action-btn provider-path-action"
                                               type="button"
+                                              title={t('actions.copy_path')}
+                                              aria-label={t('actions.copy_path')}
                                               onclick={() => copyText(provider.path, keyMessage('toast.provider_path_copied'))}
                                           >
-                                              {t('actions.copy_path')}
+                                              <Copy size={16} />
                                           </button>
                                           {#if !isWebMode}
                                               <button
-                                                  class="index-action-btn"
+                                                  class="index-action-btn provider-path-action"
                                                   type="button"
+                                                  title={fileManagerOpenLabel()}
+                                                  aria-label={fileManagerOpenLabel()}
                                                   onclick={() => void openProviderPath(provider.path)}
                                                   disabled={!provider.exists}
                                               >
-                                                  {fileManagerOpenLabel()}
+                                                  <FolderOpen size={16} />
                                               </button>
                                               <button
-                                                  class="index-action-btn"
+                                                  class="index-action-btn provider-path-action"
                                                   type="button"
+                                                  title={providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.choose_folder')}
+                                                  aria-label={providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.choose_folder')}
                                                   onclick={() => void chooseProviderDirectory(provider.providerId)}
                                                   disabled={provider.source === 'env' || providerPathSaving === provider.providerId}
                                               >
-                                                  {providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.choose_folder')}
+                                                  <FolderSearch size={16} />
                                               </button>
                                           {/if}
                                           <button
-                                              class="index-action-btn"
+                                              class="index-action-btn provider-path-action"
                                               type="button"
+                                              title={providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.save')}
+                                              aria-label={providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.save')}
                                               onclick={() => void saveProviderPath(provider.providerId)}
                                               disabled={provider.source === 'env' || providerPathSaving === provider.providerId}
                                           >
-                                              {providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.save')}
+                                              {#if providerPathSaving === provider.providerId}<LoaderCircle class="spinner-small" size={16} />{:else}<Save size={16} />{/if}
                                           </button>
                                           <button
-                                              class="index-action-btn"
+                                              class="index-action-btn provider-path-action"
                                               type="button"
+                                              title={t('actions.reset')}
+                                              aria-label={t('actions.reset')}
                                               onclick={() => void resetProviderPath(provider.providerId)}
                                               disabled={provider.source !== 'override' || providerPathSaving === provider.providerId}
                                           >
-                                              {t('actions.reset')}
+                                              <RotateCcw size={16} />
                                           </button>
                                       </div>
                                   </div>
@@ -4042,7 +3942,7 @@
                   </div>
               </div>
           {:else if indexModalTab === 'about'}
-              <div class="about-tab-section">
+              <div class="settings-scroll-area about-tab-section">
                   <div class="about-section">
                       <div class="about-version-row">
                           <span>{t('about.current_version')}</span>
@@ -4152,7 +4052,7 @@
                                   aria-expanded={isIndexProviderDropdownOpen}
                               >
                                   <span class="source-title filter-dropdown-title">{indexProviderFilterLabel()}</span>
-                                  <span class="dropdown-arrow">{@html ICONS.dropdown_arrow}</span>
+                                  <span class="dropdown-arrow"><ChevronDown size={16} /></span>
                               </button>
                               <div class="source-dropdown filter-dropdown-menu" class:show={isIndexProviderDropdownOpen}>
                                   <button
@@ -4187,7 +4087,7 @@
                                   aria-expanded={isIndexProjectDropdownOpen}
                               >
                                   <span class="source-title filter-dropdown-title">{indexProjectFilterLabel()}</span>
-                                  <span class="dropdown-arrow">{@html ICONS.dropdown_arrow}</span>
+                                  <span class="dropdown-arrow"><ChevronDown size={16} /></span>
                               </button>
                               <div class="source-dropdown filter-dropdown-menu" class:show={isIndexProjectDropdownOpen}>
                                   <button
@@ -4214,7 +4114,7 @@
                       </div>
                   </div>
 
-                  <div class="index-library-list">
+                  <div class="settings-scroll-area index-library-list">
                       {#if isIndexLibraryLoading}
                           <div class="index-library-empty">{t('index.loading_sessions')}</div>
                       {:else if indexLibraryItems.length === 0}
@@ -4227,9 +4127,9 @@
                                       <span class="index-provider-pill">{providerDisplayName(item.providerId)}</span>
                                   </div>
                                   <div class="index-library-meta">
-                                      <span class="meta-item">{@html getIcon('project', 12)} {item.projectName || baseName(item.project) || item.project}</span>
-                                      <span class="meta-item">{@html getIcon('message', 12)} {t('common.count.messages', { count: item.messageCount })}</span>
-                                      <span class="meta-item">{@html getIcon('clock', 12)} {formatTimestamp(item.lastActiveAt ?? item.createdAt)}</span>
+                                      <span class="meta-item"><Folder size={12} /> {item.projectName || baseName(item.project) || item.project}</span>
+                                      <span class="meta-item"><MessageSquare size={12} /> {t('common.count.messages', { count: item.messageCount })}</span>
+                                      <span class="meta-item"><Clock size={12} /> {formatTimestamp(item.lastActiveAt ?? item.createdAt)}</span>
                                   </div>
                                   {#if item.model}
                                       <div class="index-library-extra">
@@ -4247,23 +4147,30 @@
                           <button
                               class="index-page-btn"
                               type="button"
+                              title={t('actions.previous')}
+                              aria-label={t('actions.previous')}
                               onclick={() => void changeIndexLibraryPage(indexLibraryPage - 1)}
                               disabled={isIndexLibraryLoading || indexLibraryPage <= 1}
                           >
-                              {t('actions.previous')}
+                              <ChevronLeft size={16} />
                           </button>
                           <button
                               class="index-page-btn"
                               type="button"
+                              title={t('actions.next')}
+                              aria-label={t('actions.next')}
                               onclick={() => void changeIndexLibraryPage(indexLibraryPage + 1)}
                               disabled={isIndexLibraryLoading || indexLibraryPage >= indexLibraryPageCount}
                           >
-                              {t('actions.next')}
+                              <ChevronRight size={16} />
                           </button>
                       </div>
                   </div>
               </div>
           {/if}
+          </div>
+          </div>
+          </div>
       </div>
   </div>
 
@@ -4276,7 +4183,7 @@
       onkeydown={(e) => e.key === 'Escape' && closeDeleteDialog()}
   >
       <div class="confirm-card">
-          <div class="confirm-badge">{@html getIcon('trash', 16)}</div>
+          <div class="confirm-badge"><Trash2 size={16} /></div>
           <h3>{t('detail.delete_confirm_title')}</h3>
           <p>
               {#if deleteTarget}
@@ -4296,7 +4203,7 @@
                   {t('actions.cancel')}
               </button>
               <button class="btn-danger" onclick={confirmDeleteSession} type="button" disabled={isDeleting}>
-                  {@html getIcon('trash', 14)} {isDeleting ? t('actions.deleting') : t('actions.delete_session')}
+                  <Trash2 size={14} /> {isDeleting ? t('actions.deleting') : t('actions.delete_session')}
               </button>
           </div>
       </div>
