@@ -42,6 +42,9 @@
 
   markedInstance.use({
     renderer: {
+      table(header: string, body: string) {
+        return `<div class="markdown-table-wrapper"><table><thead>${header}</thead>${body ? `<tbody>${body}</tbody>` : ''}</table></div>`;
+      },
       code(code: string, lang: string | undefined) {
         const text = (code || '').trim();
         const language = (lang || '').trim();
@@ -204,6 +207,47 @@
   .message-content {
     line-height: 1.6;
     color: var(--text-primary);
+  }
+
+  .message-content :global(.markdown-table-wrapper) {
+    max-width: 100%;
+    margin: 16px 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+  }
+
+  .message-content :global(.markdown-table-wrapper table) {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: inherit;
+    line-height: 1.6;
+  }
+
+  .message-content :global(.markdown-table-wrapper th),
+  .message-content :global(.markdown-table-wrapper td) {
+    min-width: 112px;
+    padding: 10px 14px;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+
+  .message-content :global(.markdown-table-wrapper th) {
+    background: var(--bg-secondary);
+    font-weight: 600;
+  }
+
+  .message-content :global(.markdown-table-wrapper th:not([align])) {
+    text-align: left;
+  }
+
+  .message-content :global(.markdown-table-wrapper tbody tr) {
+    border-top: 1px solid var(--border-color);
+  }
+
+  .message-content :global(.markdown-table-wrapper :is(th, td) > :last-child) {
+    margin-bottom: 0;
   }
 
   .message-content :global(pre code) {
