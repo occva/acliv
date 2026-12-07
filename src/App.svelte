@@ -3119,9 +3119,10 @@
   ></div>
   <aside class="sidebar" style={`width: ${sidebarWidth}px`}>
     <div class="sidebar-project-toolbar">
-        <button class="sidebar-search-trigger" id="openSearchBtn" onclick={openSearch} type="button">
+        <button class="sidebar-search-trigger" id="openSearchBtn" onclick={openSearch} type="button" aria-keyshortcuts="Meta+K Control+K">
             <span class="icon-inline" aria-hidden="true"><Search size={16} /></span>
-            <span>{t('search.placeholder')}</span>
+            <span class="sidebar-search-label">{t('search.placeholder')}</span>
+            <kbd class="sidebar-search-shortcut" aria-hidden="true">{document.documentElement.dataset.platform === 'macos' ? '⌘K' : 'Ctrl K'}</kbd>
         </button>
     </div>
     <div class="sidebar-content" id="projectsList">
@@ -3185,7 +3186,7 @@
                         <span class="provider-option-avatar" aria-hidden="true"><img src={providerIconSrc(src)} alt="" /></span>
                         <span class="provider-option-copy">{providerDisplayName(src)}</span>
                         {#if currentSource === src}
-                            <span class="provider-option-check" aria-hidden="true">✓</span>
+                            <span class="provider-option-check" aria-hidden="true"><Check size={14} /></span>
                         {/if}
                     </button>
                 {/each}
@@ -3589,8 +3590,8 @@
         {/if}
      {/if}
 
-  <div class="refresh-toast" class:show={showToast}>
-      <div class="refresh-content" class:syncing={toastType === 'syncing'} class:success={toastType === 'success'} class:error={toastType === 'error'}>
+  <div class="refresh-toast" class:show={showToast} role="status" aria-live="polite" aria-atomic="true" aria-hidden={!showToast}>
+      <div class="refresh-content">
           {#if toastType === 'syncing'}
               <LoaderCircle class="spinner-small" size={14} />
               <span>{resolveMessage(toastMessage)}</span>
