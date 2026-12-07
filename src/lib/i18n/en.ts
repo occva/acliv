@@ -84,6 +84,8 @@ export const en = {
     'search.no_results': 'No results found',
     'search.sort_by': 'Sort by',
     'search.scope': 'Search scope',
+    'search.time_range': 'Time range',
+    'search.last_days': '{{days}}d',
 
     'index.title': 'Settings',
     'index.general': 'General',

@@ -86,6 +86,8 @@ const zh: Record<TranslationKey, string> = {
     'search.no_results': '未找到结果',
     'search.sort_by': '排序方式',
     'search.scope': '搜索范围',
+    'search.time_range': '时间范围',
+    'search.last_days': '近 {{days}} 天',
 
     'index.title': '设置',
     'index.general': '通用',

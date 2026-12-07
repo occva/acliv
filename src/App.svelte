@@ -3612,30 +3612,23 @@
        tabindex="0"
        onclick={handleModalBackdropClick}
        onkeydown={(e) => e.key === 'Escape' && closeSearch()}>
-      <div class="search-container">
+      <div class="search-container" role="dialog" aria-modal="true" aria-label={t('search.placeholder')} tabindex="-1">
            <!-- svelte-ignore a11y_no_noninteractive_element_interactions a11y_no_static_element_interactions -->
           <div class="search-input-wrapper" role="button" tabindex="0" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
               <Search size={16} />
-              <input type="text" id="searchInput" placeholder={t('search.placeholder')}
+              <input type="text" id="searchInput" placeholder={t('search.placeholder')} aria-label={t('search.placeholder')}
                      bind:value={searchQuery} 
                      oninput={handleSearchInput} />
               <button class="btn-close-search" onclick={closeSearch} type="button" aria-label={t('actions.cancel')} title={t('actions.cancel')}><X size={18} /></button>
           </div>
           <div class="search-filter-bar">
-              <div class="search-filter-group">
-                  <button class:active={searchTimeRange === 'all'} class="filter-chip" type="button" onclick={() => setSearchTimeRange('all')}>{t('search.all')}</button>
-                  <button class:active={searchTimeRange === '7d'} class="filter-chip" type="button" onclick={() => setSearchTimeRange('7d')}>7d</button>
-                  <button class:active={searchTimeRange === '30d'} class="filter-chip" type="button" onclick={() => setSearchTimeRange('30d')}>30d</button>
-                  <button class:active={searchTimeRange === '90d'} class="filter-chip" type="button" onclick={() => setSearchTimeRange('90d')}>90d</button>
+              <div class="search-filter-group" role="group" aria-label={t('search.time_range')}>
+                  <button class:active={searchTimeRange === 'all'} class="filter-chip" aria-pressed={searchTimeRange === 'all'} type="button" onclick={() => setSearchTimeRange('all')}>{t('search.all')}</button>
+                  <button class:active={searchTimeRange === '7d'} class="filter-chip" aria-pressed={searchTimeRange === '7d'} type="button" onclick={() => setSearchTimeRange('7d')}>{t('search.last_days', { days: 7 })}</button>
+                  <button class:active={searchTimeRange === '30d'} class="filter-chip" aria-pressed={searchTimeRange === '30d'} type="button" onclick={() => setSearchTimeRange('30d')}>{t('search.last_days', { days: 30 })}</button>
+                  <button class:active={searchTimeRange === '90d'} class="filter-chip" aria-pressed={searchTimeRange === '90d'} type="button" onclick={() => setSearchTimeRange('90d')}>{t('search.last_days', { days: 90 })}</button>
               </div>
               <div class="search-filter-group search-filter-group-right">
-                  <span class="search-results-count">
-                      {#if searchQuery.trim()}
-                          {t('common.count.results', { count: searchTotalCount })}
-                      {:else}
-                          {t('search.type_to_search')}
-                      {/if}
-                  </span>
                   <label class="search-filter-select">
                       <select
                           aria-label={t('search.sort_by')}
@@ -3662,9 +3655,11 @@
                   {/if}
               </div>
           </div>
+          {#if searchQuery.trim()}
+          <div class="search-results-count" role="status" aria-live="polite">{t('common.count.results', { count: searchTotalCount })}</div>
           <div class="search-modal-results" id="searchModalResults">
               {#if searchQuery.trim() && searchResults.length === 0}
-                  <div class="index-library-empty search-empty-state">{t('search.no_results')}</div>
+                  <div class="search-empty-state"><Search size={24} /><span>{t('search.no_results')}</span></div>
               {:else}
                   {#each searchResults as result}
                       <button class="conversation-item" onclick={() => handleSearchResultClick(result)} type="button">
@@ -3685,6 +3680,7 @@
                   {/each}
               {/if}
           </div>
+          {/if}
       </div>
   </div>
 
