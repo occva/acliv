@@ -694,20 +694,21 @@ body.sidebar-resizing * {
 .index-switch-btn {
     width: 100%;
     min-width: 0;
-    min-height: 64px;
+    min-height: 56px;
     border: none;
     border-radius: var(--radius-sm);
     background: transparent;
     color: var(--text-primary);
-    padding: var(--space-3) 0;
+    padding: 10px 0;
     font: inherit;
-    font-size: 14px;
+    font-size: 13px;
+    font-weight: 500;
     text-align: left;
     cursor: pointer;
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    gap: var(--space-6);
+    gap: var(--space-5);
     transition: color var(--duration-fast) ease;
 }
 
@@ -941,14 +942,14 @@ body.sidebar-resizing * {
 }
 
 .index-modal-card {
-    --settings-card-radius: 16px;
+    --settings-card-radius: 8px;
     --settings-selected: var(--chrome-selected);
     color-scheme: dark;
-    font-size: 14px;
+    font-size: 13px;
     background: var(--bg-primary);
     border-radius: var(--settings-card-radius);
-    max-width: 900px;
-    height: min(640px, calc(100dvh - 48px));
+    max-width: 960px;
+    height: min(660px, calc(100dvh - 48px));
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -968,8 +969,8 @@ body.sidebar-resizing * {
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--space-4);
-    padding: var(--space-4) var(--space-2);
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-2);
     background: var(--bg-tertiary);
     border-right: 1px solid var(--divider-color);
 }
@@ -977,7 +978,7 @@ body.sidebar-resizing * {
 .settings-sidebar h3 {
     padding: 0 var(--space-2);
     font-size: 14px;
-    font-weight: 500;
+    font-weight: 600;
     line-height: 24px;
 }
 
@@ -986,7 +987,7 @@ body.sidebar-resizing * {
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 168px minmax(0, 1fr);
+    grid-template-columns: 148px minmax(0, 1fr);
 }
 
 .index-tab-bar {
@@ -1003,12 +1004,12 @@ body.sidebar-resizing * {
     align-items: center;
     gap: var(--space-2);
     min-width: 0;
-    min-height: 32px;
+    min-height: 30px;
     border: none;
     background: transparent;
     color: var(--text-secondary);
     border-radius: var(--radius-sm);
-    padding: 6px var(--space-2);
+    padding: 5px var(--space-2);
     font: inherit;
     font-size: 13px;
     text-align: left;
@@ -1029,6 +1030,11 @@ body.sidebar-resizing * {
     font-weight: 500;
 }
 
+.index-tab-btn > svg {
+    width: 15px;
+    height: 15px;
+}
+
 .settings-main {
     min-width: 0;
     min-height: 0;
@@ -1043,12 +1049,12 @@ body.sidebar-resizing * {
     align-items: center;
     justify-content: space-between;
     gap: var(--space-4);
-    padding: var(--space-4) var(--space-6);
+    padding: var(--space-3) var(--space-4);
 }
 
 .settings-page-heading h4 {
-    font-size: 14px;
-    font-weight: 500;
+    font-size: 15px;
+    font-weight: 550;
     line-height: 24px;
 }
 
@@ -1067,13 +1073,13 @@ body.sidebar-resizing * {
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
-    padding: 0 var(--space-6) var(--space-6);
+    padding: 0 var(--space-4) var(--space-3);
 }
 
 .settings-row-copy small {
     color: var(--text-secondary);
-    font-size: 13px;
-    line-height: 1.4;
+    font-size: 12px;
+    line-height: 1.45;
 }
 
 .settings-general {
@@ -1081,7 +1087,7 @@ body.sidebar-resizing * {
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--space-6);
+    gap: var(--space-4);
 }
 
 .settings-group {
@@ -1118,10 +1124,11 @@ body.sidebar-resizing * {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    gap: var(--space-6);
-    min-height: 56px;
-    padding: var(--space-4) 0;
-    font-size: 14px;
+    gap: var(--space-5);
+    min-height: 52px;
+    padding: var(--space-3) 0;
+    font-size: 13px;
+    font-weight: 500;
 }
 
 .settings-row-copy {
@@ -1136,7 +1143,7 @@ body.sidebar-resizing * {
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--space-6);
+    gap: var(--space-3);
 }
 
 .index-modal-summary > * {
@@ -1146,23 +1153,35 @@ body.sidebar-resizing * {
 .index-summary-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: var(--space-4);
+    gap: 0;
+    overflow: hidden;
+    border: 1px solid var(--divider-color);
+    border-radius: var(--settings-card-radius);
+    background: var(--bg-tertiary);
 }
 
 .index-summary-card {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--space-3);
+    gap: var(--space-2);
     position: relative;
-    padding: var(--space-4);
-    border-radius: var(--settings-card-radius);
+    padding: var(--space-3);
+    border-radius: 0;
     border: none;
     background: var(--bg-tertiary);
 }
 
+.index-summary-grid .index-summary-card + .index-summary-card {
+    border-left: 1px solid var(--divider-color);
+}
+
+.index-modal-summary > .index-summary-card:first-child {
+    border: 1px solid var(--divider-color);
+}
+
 .index-summary-label {
-    font-size: 12px;
+    font-size: 11px;
     color: var(--text-secondary);
 }
 
@@ -1173,7 +1192,7 @@ body.sidebar-resizing * {
 
 .index-summary-card strong {
     color: var(--text-primary);
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 500;
     font-variant-numeric: tabular-nums;
 }
@@ -1184,9 +1203,10 @@ body.sidebar-resizing * {
 }
 
 .index-health-card {
-    padding: var(--space-4);
+    padding: var(--space-3);
+    border: 1px solid var(--divider-color);
     border-radius: var(--settings-card-radius);
-    background: var(--bg-tertiary);
+    background: transparent;
 }
 
 .index-health-status {
@@ -1209,8 +1229,11 @@ body.sidebar-resizing * {
 .index-health-details {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-4);
-    margin-top: var(--space-4);
+    column-gap: var(--space-4);
+    row-gap: var(--space-2);
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--divider-color);
 }
 
 .index-health-details > div {
@@ -1233,7 +1256,7 @@ body.sidebar-resizing * {
 .index-source-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--space-4);
+    gap: var(--space-2);
 }
 
 .index-source-grid > .provider-group-toggle {
@@ -1247,10 +1270,10 @@ body.sidebar-resizing * {
 .index-source-card {
     display: flex;
     flex-direction: column;
-    gap: var(--space-3);
-    padding: var(--space-4);
+    gap: var(--space-2);
+    padding: var(--space-3);
     border-radius: var(--settings-card-radius);
-    border: none;
+    border: 1px solid var(--divider-color);
     background: var(--bg-tertiary);
 }
 
@@ -1280,7 +1303,7 @@ body.sidebar-resizing * {
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--space-4);
+    gap: var(--space-2);
 }
 
 .index-library-section {
@@ -1292,7 +1315,7 @@ body.sidebar-resizing * {
     display: grid;
     grid-template-columns: 1fr;
     align-content: start;
-    gap: var(--space-4);
+    gap: var(--space-2);
     padding: 0;
 }
 
@@ -1315,10 +1338,10 @@ body.sidebar-resizing * {
 .provider-path-card {
     display: flex;
     flex-direction: column;
-    gap: var(--space-3);
-    padding: var(--space-4);
+    gap: var(--space-2);
+    padding: var(--space-3);
     border-radius: var(--settings-card-radius);
-    border: none;
+    border: 1px solid var(--divider-color);
     background: var(--bg-tertiary);
 }
 
@@ -1612,9 +1635,9 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
 .index-library-filters {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-4);
+    gap: var(--space-3);
     flex-shrink: 0;
-    padding: 0 var(--space-6);
+    padding: 0 var(--space-4) var(--space-1);
 }
 
 .index-filter-field {
@@ -1699,7 +1722,7 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--space-4);
+    gap: 6px;
     padding-bottom: var(--space-2);
 }
 
@@ -1708,10 +1731,10 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
     width: 100%;
     display: flex;
     flex-direction: column;
-    gap: var(--space-3);
-    padding: var(--space-4);
+    gap: var(--space-2);
+    padding: var(--space-3);
     border-radius: var(--settings-card-radius);
-    border: 1px solid transparent;
+    border: 1px solid var(--divider-color);
     background: var(--bg-tertiary);
     color: inherit;
     text-align: left;
@@ -1720,7 +1743,7 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
 }
 
 .index-library-item:hover {
-    border-color: transparent;
+    border-color: var(--border-color);
     background: color-mix(in srgb, var(--text-primary) 6%, var(--bg-primary));
 }
 
@@ -1737,13 +1760,13 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text-primary);
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
 }
 
 .index-provider-pill {
     flex-shrink: 0;
-    min-height: 24px;
+    min-height: 20px;
     display: inline-flex;
     align-items: center;
     border-radius: var(--radius-pill);
@@ -1751,7 +1774,7 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
     background: var(--bg-tertiary);
     border: 1px solid transparent;
     color: var(--text-secondary);
-    font-size: 12px;
+    font-size: 11px;
     font-weight: 500;
 }
 
@@ -1759,13 +1782,13 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
 .index-library-extra {
     display: flex;
     align-items: center;
-    gap: var(--space-3);
+    gap: var(--space-2);
     flex-wrap: wrap;
 }
 
 .index-library-extra {
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 11px;
 }
 
 .index-library-empty {
@@ -1783,7 +1806,8 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
     align-items: center;
     justify-content: space-between;
     gap: var(--space-3);
-    padding: 0 var(--space-6) var(--space-4);
+    padding: var(--space-2) var(--space-4) var(--space-3);
+    border-top: 1px solid var(--divider-color);
 }
 
 .index-pagination-info {

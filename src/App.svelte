@@ -2783,6 +2783,12 @@
   }
 
   function handleGlobalKeydown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+          e.preventDefault();
+          void openIndexModal();
+          return;
+      }
+
       // Disable global hotkeys while user is typing.
       if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') {
           if (e.key === 'Escape' && closeEscapeTarget({ allowNavigation: false })) e.preventDefault();
