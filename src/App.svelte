@@ -2636,7 +2636,7 @@
 
   async function copyWebUpdateCommand() {
       await copyText(
-          webUpdateInfo?.updateCommand ?? 'docker pull ghcr.io/occva/acliv:latest && docker compose up -d',
+          webUpdateInfo?.updateCommand ?? 'curl -fsSL https://raw.githubusercontent.com/occva/acliv/master/deploy/install.sh | sudo bash',
           keyMessage('toast.update_command_copied'),
       );
   }

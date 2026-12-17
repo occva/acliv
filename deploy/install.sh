@@ -1,338 +1,171 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
-REPO_URL="${ACLIV_REPO_URL:-https://github.com/occva/acliv.git}"
-BRANCH="${ACLIV_REPO_BRANCH:-master}"
+die() { echo "$*" >&2; exit 1; }
 
-if [[ "${EUID}" -eq 0 ]]; then
-  INSTALL_DIR="${ACLIV_INSTALL_DIR:-/opt/acliv}"
-else
-  INSTALL_DIR="${ACLIV_INSTALL_DIR:-$HOME/acliv}"
-fi
+settings=(BIND_HOST ACLIV_PORT ACLIV_IMAGE ACLIV_UPDATE_CHANNEL ACLIV_DATA_VOLUME ACLIV_RUN_AS_ROOT
+  ACLIV_WEB_USERNAME ACLIV_WEB_PASSWORD ACLIV_TOKEN TZ HOST_HOME
+  CLAUDE_DIR CODEX_DIR GEMINI_DIR OPENCLAW_DIR OPENCODE_DIR PI_DIR OMP_DIR DSH_DIR)
 
-log_info() {
-  echo "[INFO] $*"
+# Read settings as data, never execute a saved .env as shell code.
+load_config() {
+  local key value
+  [[ -f .env ]] || return 0
+  while IFS='=' read -r key value || [[ -n $key ]]; do
+    [[ $key =~ ^[A-Z_]+$ && " ${settings[*]} " == *" $key "* ]] || continue
+    if [[ ! -v $key ]]; then printf -v "$key" '%s' "$value"; fi
+  done < .env
 }
 
-log_warn() {
-  echo "[WARN] $*"
+save_config() {
+  local key
+  for key in "${settings[@]}"; do
+    [[ ${!key:-} != *[[:cntrl:]]* ]] || die "Invalid $key"
+    printf '%s=%s\n' "$key" "${!key:-}"
+  done > "$work/env"
 }
 
-log_error() {
-  echo "[ERROR] $*" >&2
-}
-
-need_cmd() {
-  local cmd="$1"
-  if ! command -v "$cmd" >/dev/null 2>&1; then
-    log_error "Missing required command: $cmd"
-    exit 1
-  fi
-}
-
-ensure_dependencies() {
-  need_cmd git
-  need_cmd docker
-  need_cmd curl
-  if ! docker compose version >/dev/null 2>&1; then
-    log_error "Docker Compose v2 is required (docker compose)."
-    exit 1
-  fi
-}
-
-sync_repo() {
-  if [[ ! -d "$INSTALL_DIR/.git" ]]; then
-    log_info "Cloning repository to $INSTALL_DIR"
-    git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"
-    return
-  fi
-
-  log_info "Updating repository in $INSTALL_DIR"
-  if ! git -C "$INSTALL_DIR" pull --ff-only; then
-    log_warn "git pull failed, keep local repo as-is."
-  fi
-}
-
-generate_secret() {
-  local bytes="${1:-16}"
-  if command -v openssl >/dev/null 2>&1; then
-    openssl rand -hex "$bytes"
-    return
-  fi
-  if command -v xxd >/dev/null 2>&1; then
-    head -c "$bytes" /dev/urandom | xxd -p -c "$bytes"
-    return
-  fi
-  log_error "openssl or xxd is required to generate ACLIV_WEB_PASSWORD."
-  exit 1
-}
-
-get_env_value() {
-  local key="$1"
-  if [[ -f .env ]]; then
-    grep -E "^${key}=" .env | head -n 1 | cut -d '=' -f 2- || true
-  fi
-}
-
-set_env_value() {
-  local key="$1"
-  local value="$2"
-  if grep -qE "^${key}=" .env; then
-    sed -i "s|^${key}=.*|${key}=${value}|" .env
-  else
-    echo "${key}=${value}" >> .env
-  fi
-}
-
-has_session_data() {
-  local home_dir="$1"
-  [[ -d "$home_dir/.codex/sessions" ]] \
-    || [[ -d "$home_dir/.claude/projects" ]] \
-    || [[ -d "$home_dir/.gemini/tmp" ]] \
-    || [[ -d "$home_dir/.openclaw/agents" ]] \
-    || [[ -d "$home_dir/.config/opencode/storage/session" ]] \
-    || [[ -d "$home_dir/.pi/agent/sessions" ]] \
-    || [[ -d "$home_dir/.omp/agent/sessions" ]] \
-    || [[ -d "$home_dir/.dsh/sessions" ]]
-}
-
-resolve_host_home_default() {
-  if [[ -n "${ACLIV_HOST_HOME:-}" ]]; then
-    echo "$ACLIV_HOST_HOME"
-    return
-  fi
-
-  local -a candidates=()
-  if [[ -n "${HOME:-}" ]]; then
-    candidates+=("$HOME")
-  fi
-  if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
-    candidates+=("$(eval echo "~${SUDO_USER}")")
-  fi
-  if [[ "${EUID}" -eq 0 ]]; then
-    candidates+=("/root")
-  fi
-
-  local candidate
-  local fallback=""
-  for candidate in "${candidates[@]}"; do
-    [[ -z "$candidate" || ! -d "$candidate" ]] && continue
-    [[ -z "$fallback" ]] && fallback="$candidate"
-    if has_session_data "$candidate"; then
-      echo "$candidate"
-      return
-    fi
+# Mount only known sessions and metadata, never credentials from a tool root.
+mount_data() {
+  local relative path
+  for relative in "$@"; do
+    path=$root/$relative
+    [[ -e $path ]] || continue
+    [[ $(realpath -e -- "$path") == "$path" && $path != *:* ]] || die "Invalid or linked path: $path"
+    mounts+=(-v "$path:/host-data/$provider/$relative:ro")
   done
+}
 
-  if [[ -n "$fallback" ]]; then
-    echo "$fallback"
-  else
-    echo "$HOME"
+provider_mounts() {
+  local provider key root agent
+  for provider in claude codex gemini openclaw opencode pi omp dsh; do
+    key=${provider^^}_DIR
+    root=${!key:-$HOST_HOME/.$provider}
+    if [[ $provider == opencode && -z ${OPENCODE_DIR:-} ]]; then
+      root=$HOST_HOME/.local/share/opencode
+      [[ -d $root ]] || root=$HOST_HOME/.config/opencode
+    fi
+    [[ $root != off && -d $root ]] || continue
+    root=$(realpath -e -- "$root")
+    case $provider in
+      claude) mount_data projects history.jsonl ;;
+      codex) mount_data sessions archived_sessions session_index.jsonl history.jsonl state_5.sqlite{,-wal,-shm} ;;
+      gemini) mount_data tmp projects.json ;;
+      openclaw)
+        for agent in "$root"/agents/*; do
+          [[ -d $agent ]] || continue
+          mount_data "agents/${agent##*/}/sessions" "agents/${agent##*/}/agent/openclaw-agent.sqlite"{,-wal,-shm}
+        done ;;
+      opencode) mount_data storage opencode{,-next}.db{,-wal,-shm} ;;
+      pi|omp) mount_data agent/sessions ;;
+      dsh) mount_data sessions ;;
+    esac
+  done
+}
+
+# A previous single-service installation can reuse its existing named volume.
+find_previous() {
+  old=$(docker ps -aq --filter "name=^/${name}$")
+  if [[ -n $old ]]; then
+    [[ $(docker inspect -f '{{index .Config.Labels "io.acliv.config"}}' "$old") == "$PWD/.env" ]] || die "Container $name is already in use"
+  elif [[ -f .env ]]; then
+    old=$(docker ps -aq --filter "label=com.docker.compose.project.working_dir=$PWD" --filter label=com.docker.compose.service=acliv-web)
+    if [[ -n $old ]]; then
+      [[ ! -f docker-compose.override.yml && ! -f docker-compose.override.yaml ]] || die 'Migrate custom container settings manually before replacing this deployment.'
+      ACLIV_DATA_VOLUME=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Name}}{{end}}{{end}}' "$old")
+      [[ -n $ACLIV_DATA_VOLUME ]] || die 'Existing deployment does not use a named data volume'
+    fi
   fi
 }
 
-resolve_public_ip() {
-  local public_ip
-  public_ip="$(curl -fsSL --connect-timeout 5 --max-time 10 ifconfig.me/ip 2>/dev/null | tr -d '\r\n' || true)"
-  if [[ -n "$public_ip" ]]; then
-    echo "$public_ip"
-  fi
+wait_for_web() {
+  local deadline=$((SECONDS + 60)) state
+  while (( SECONDS < deadline )); do
+    state=$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$name") || return 1
+    case $state in
+      'running healthy') return 0 ;;
+      'running starting') sleep 1 ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
 }
 
-provider_dir_or_empty() {
-  local path="$1"
-  if [[ -d "$path" ]]; then
-    echo "$path"
-  else
-    echo ""
+cleanup() {
+  if [[ $installed == false ]]; then
+    if [[ -s $work/cid ]]; then docker rm -f "$(<"$work/cid")" >/dev/null; fi
+    if [[ -n $previous_name ]]; then
+      docker rename "$old" "$previous_name"
+      if [[ $was_running == true ]]; then docker start "$old" >/dev/null; fi
+      echo "Restored $previous_name" >&2
+    fi
   fi
-}
-
-prepare_env() {
-  cd "$INSTALL_DIR/deploy"
-
-  if [[ ! -f .env ]]; then
-    cp .env.example .env
-  fi
-
-  local web_username
-  web_username="$(get_env_value ACLIV_WEB_USERNAME)"
-  if [[ -z "$web_username" ]]; then
-    web_username="admin"
-    set_env_value "ACLIV_WEB_USERNAME" "$web_username"
-  fi
-
-  local web_auth_enabled
-  web_auth_enabled="$(get_env_value ACLIV_WEB_AUTH_ENABLED)"
-  if [[ -z "$web_auth_enabled" ]]; then
-    web_auth_enabled="1"
-    set_env_value "ACLIV_WEB_AUTH_ENABLED" "$web_auth_enabled"
-  fi
-
-  local auth_disabled=0
-  case "${web_auth_enabled,,}" in
-    0|false|no|off) auth_disabled=1 ;;
-  esac
-
-  local web_password
-  web_password="$(get_env_value ACLIV_WEB_PASSWORD)"
-  if [[ "$auth_disabled" -eq 0 && -z "$web_password" ]]; then
-    web_password="$(generate_secret 16)"
-    set_env_value "ACLIV_WEB_PASSWORD" "$web_password"
-  fi
-
-  local auth_token
-  auth_token="$(get_env_value ACLIV_TOKEN)"
-  if [[ "$auth_disabled" -eq 0 && -z "$auth_token" ]]; then
-    auth_token="$(generate_secret 32)"
-    set_env_value "ACLIV_TOKEN" "$auth_token"
-  fi
-
-  local image
-  image="$(get_env_value ACLIV_IMAGE)"
-  if [[ -z "$image" ]]; then
-    image="${ACLIV_IMAGE:-ghcr.io/occva/acliv}"
-    set_env_value "ACLIV_IMAGE" "$image"
-  fi
-
-  local version
-  version="$(get_env_value ACLIV_VERSION)"
-  if [[ -z "$version" ]]; then
-    version="${ACLIV_VERSION:-latest}"
-    set_env_value "ACLIV_VERSION" "$version"
-  fi
-
-  local host_home
-  host_home="$(get_env_value HOST_HOME)"
-  local auto_home
-  auto_home="$(resolve_host_home_default)"
-  if [[ -n "${ACLIV_HOST_HOME:-}" ]]; then
-    host_home="$ACLIV_HOST_HOME"
-  elif [[ -z "$host_home" || "$host_home" == "/home/your-user" ]]; then
-    host_home="$auto_home"
-  elif [[ "$host_home" != "$auto_home" ]] \
-    && ! has_session_data "$host_home" \
-    && has_session_data "$auto_home"; then
-    log_info "Detected session data under $auto_home, updating HOST_HOME."
-    host_home="$auto_home"
-  fi
-  set_env_value "HOST_HOME" "$host_home"
-
-  local claude_dir codex_dir gemini_dir openclaw_dir opencode_dir pi_dir omp_dir dsh_dir
-  claude_dir="$(get_env_value CLAUDE_DIR)"
-  codex_dir="$(get_env_value CODEX_DIR)"
-  gemini_dir="$(get_env_value GEMINI_DIR)"
-  openclaw_dir="$(get_env_value OPENCLAW_DIR)"
-  opencode_dir="$(get_env_value OPENCODE_DIR)"
-  pi_dir="$(get_env_value PI_DIR)"
-  omp_dir="$(get_env_value OMP_DIR)"
-  dsh_dir="$(get_env_value DSH_DIR)"
-
-  if [[ -z "$claude_dir" ]]; then
-    claude_dir="$(provider_dir_or_empty "$host_home/.claude")"
-    set_env_value "CLAUDE_DIR" "$claude_dir"
-  fi
-  if [[ -z "$codex_dir" ]]; then
-    codex_dir="$(provider_dir_or_empty "$host_home/.codex")"
-    set_env_value "CODEX_DIR" "$codex_dir"
-  fi
-  if [[ -z "$gemini_dir" ]]; then
-    gemini_dir="$(provider_dir_or_empty "$host_home/.gemini")"
-    set_env_value "GEMINI_DIR" "$gemini_dir"
-  fi
-  if [[ -z "$openclaw_dir" ]]; then
-    openclaw_dir="$(provider_dir_or_empty "$host_home/.openclaw")"
-    set_env_value "OPENCLAW_DIR" "$openclaw_dir"
-  fi
-  if [[ -z "$opencode_dir" ]]; then
-    opencode_dir="$(provider_dir_or_empty "$host_home/.config/opencode")"
-    set_env_value "OPENCODE_DIR" "$opencode_dir"
-  fi
-  if [[ -z "$pi_dir" ]]; then
-    pi_dir="$(provider_dir_or_empty "$host_home/.pi")"
-    set_env_value "PI_DIR" "$pi_dir"
-  fi
-  if [[ -z "$omp_dir" ]]; then
-    omp_dir="$(provider_dir_or_empty "$host_home/.omp")"
-    set_env_value "OMP_DIR" "$omp_dir"
-  fi
-  if [[ -z "$dsh_dir" ]]; then
-    dsh_dir="$(provider_dir_or_empty "$host_home/.dsh")"
-    set_env_value "DSH_DIR" "$dsh_dir"
-  fi
-
-  local run_as_root
-  run_as_root="$(get_env_value ACLIV_RUN_AS_ROOT)"
-  if [[ -z "$run_as_root" ]]; then
-    run_as_root="0"
-    for path in "$claude_dir" "$codex_dir" "$gemini_dir" "$openclaw_dir" "$opencode_dir" "$pi_dir" "$omp_dir" "$dsh_dir"; do
-      if [[ -n "$path" && "$path" == /root/* ]]; then
-        run_as_root="1"
-        log_info "Detected root-owned provider directory $path, enabling ACLIV_RUN_AS_ROOT=1."
-        break
-      fi
-    done
-    set_env_value "ACLIV_RUN_AS_ROOT" "$run_as_root"
-  fi
-
-  local port
-  port="$(get_env_value ACLIV_PORT)"
-  if [[ -z "$port" ]]; then
-    port="17860"
-    set_env_value "ACLIV_PORT" "$port"
-  fi
-
-  chmod 600 .env
-  mkdir -p app_data empty/claude empty/codex empty/gemini empty/openclaw empty/opencode empty/pi empty/omp empty/dsh
-}
-
-compose_up_image() {
-  log_info "Pulling prebuilt image..."
-  docker compose -f docker-compose.yml pull
-  log_info "Starting service from prebuilt image..."
-  docker compose -f docker-compose.yml up -d
-}
-
-start_service() {
-  cd "$INSTALL_DIR/deploy"
-  compose_up_image
-
-  local web_username web_password port public_ip
-  local web_auth_enabled auth_disabled
-  web_username="$(get_env_value ACLIV_WEB_USERNAME)"
-  web_password="$(get_env_value ACLIV_WEB_PASSWORD)"
-  web_auth_enabled="$(get_env_value ACLIV_WEB_AUTH_ENABLED)"
-  port="$(get_env_value ACLIV_PORT)"
-  public_ip="$(resolve_public_ip)"
-  auth_disabled=0
-  case "${web_auth_enabled,,}" in
-    0|false|no|off) auth_disabled=1 ;;
-  esac
-
-  echo ""
-  echo "Installation complete."
-  if [[ -n "$public_ip" ]]; then
-    echo "Access URL:"
-    echo "http://${public_ip}:${port}/"
-  else
-    echo "未获取到公网 IP，请手动替换 <your-server-ip> 后访问："
-    echo "http://<your-server-ip>:${port}/"
-  fi
-  if [[ "$auth_disabled" -eq 1 ]]; then
-    echo "Authentication: disabled (ACLIV_WEB_AUTH_ENABLED=${web_auth_enabled})"
-    echo "Warning: this instance is publicly accessible. Put it behind trusted network controls if needed."
-  else
-    echo "Username: ${web_username}"
-    echo "Password: ${web_password}"
-  fi
-  echo ""
+  rm -rf -- "$work"
 }
 
 main() {
-  ensure_dependencies
-  sync_repo
-  prepare_env
-  start_service
-}
+  local base=/opt/acliv version
+  if (( EUID != 0 )); then base=$HOME/acliv; fi
+  mkdir -p "${ACLIV_INSTALL_DIR:-$base}/deploy"
+  cd "${ACLIV_INSTALL_DIR:-$base}/deploy"
+  exec 9<.
+  flock -n 9 || die 'Installation already running'
+  name=${ACLIV_CONTAINER_NAME:-acliv}
+  [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || die 'Invalid container name'
+  load_config
+  find_previous
+  BIND_HOST=${BIND_HOST:-0.0.0.0}
+  ACLIV_PORT=${ACLIV_PORT:-17860}
+  ACLIV_DATA_VOLUME=${ACLIV_DATA_VOLUME:-${name}_app_data}
+  [[ $ACLIV_DATA_VOLUME =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]+$ ]] || die 'Expected a named Docker data volume'
+  ACLIV_IMAGE=${ACLIV_IMAGE:-ghcr.io/occva/acliv}
+  ACLIV_WEB_USERNAME=${ACLIV_WEB_USERNAME:-admin}
+  ACLIV_WEB_PASSWORD=${ACLIV_WEB_PASSWORD:-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')}
+  ACLIV_TOKEN=${ACLIV_TOKEN:-$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')}
+  ACLIV_RUN_AS_ROOT=${ACLIV_RUN_AS_ROOT:-0}
+  TZ=${TZ:-Asia/Shanghai}
+  if [[ -z ${HOST_HOME:-} && -n ${SUDO_USER:-} ]]; then HOST_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6); fi
+  HOST_HOME=${ACLIV_HOST_HOME:-${HOST_HOME:-$HOME}}
+  mounts=()
+  provider_mounts
 
-main "$@"
+  version=${ACLIV_VERSION:-${ACLIV_UPDATE_CHANNEL:-stable}}
+  version=${version#v}
+  ACLIV_UPDATE_CHANNEL=stable
+  if [[ $version == latest || $version == sha-* ]]; then
+    ACLIV_UPDATE_CHANNEL=latest
+  elif [[ $version == stable && $ACLIV_IMAGE == ghcr.io/occva/acliv ]]; then
+    version=$(curl -fsS --max-time 20 -o /dev/null -w '%{redirect_url}' https://github.com/occva/acliv/releases/latest)
+    version=${version##*/v}
+  fi
+  [[ $version =~ ^(stable|latest|sha-[0-9a-f]+|[0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "Invalid version: $version"
+  docker pull -q "$ACLIV_IMAGE:$version"
+
+  work=$(mktemp -d .install.XXXXXXXX)
+  installed=false previous_name=''
+  trap cleanup EXIT
+  save_config
+  if [[ -n $old ]]; then
+    was_running=$(docker inspect -f '{{.State.Running}}' "$old")
+    original=$(docker inspect -f '{{.Name}}' "$old")
+    docker rename "$old" "$name-previous-$$"
+    previous_name=${original#/}
+    docker stop "$old" >/dev/null
+  fi
+  docker run -d --name "$name" --cidfile "$work/cid" --restart unless-stopped \
+    --label "io.acliv.config=$PWD/.env" --env-file "$work/env" \
+    -p "$BIND_HOST:$ACLIV_PORT:17860" -v "$ACLIV_DATA_VOLUME:/app/data" \
+    -e ACLIV_PORT=17860 -e ACLIV_WEB_AUTH_ENABLED=1 -e "ACLIV_IMAGE_TAG=$version" \
+    -e ACLIV_OPENCODE_DIR=/host-data/opencode "${mounts[@]}" "$ACLIV_IMAGE:$version" >/dev/null
+  wait_for_web || die "Startup failed. Check provider permissions and port $ACLIV_PORT."
+  mv "$work/env" .env
+  installed=true
+  if [[ -n $old ]]; then docker rm "$old" >/dev/null; fi
+  local host=$BIND_HOST
+  if [[ $host == 0.0.0.0 ]]; then host=$(hostname -I | awk '{print $1}'); fi
+  echo "ACLIV $version: http://$host:$ACLIV_PORT/"
+  echo "Username: $ACLIV_WEB_USERNAME"
+  echo "Credentials: $PWD/.env (ACLIV_WEB_PASSWORD, ACLIV_TOKEN)"
+}
+main

@@ -1,5 +1,8 @@
 .git
 .gitignore
+deploy/.env
+deploy/.install.*
+deploy/app_data
 node_modules
 release
 src-tauri/target

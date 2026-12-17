@@ -57,18 +57,18 @@ npm run web:start
 ## Linux 部署
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/occva/acliv/master/deploy/install.sh | sudo env ACLIV_REPO_BRANCH=master bash
+curl -fsSL https://raw.githubusercontent.com/occva/acliv/master/deploy/install.sh | sudo bash
 ```
 
-安装脚本会自动生成 Web 登录账号密码、探测常见 Provider 目录并启动 Docker 服务。
-
-如需关闭 Web 登录验证，可在 `deploy/.env` 中设置：
+安装和升级都运行上面这条命令。脚本用 `docker run` 启动一个名为 `acliv` 的容器，默认使用最新正式版。打开 `http://服务器IP:17860`，用户名为 `admin`。在服务器上查看随机密码：
 
 ```bash
-ACLIV_WEB_AUTH_ENABLED=0
+sudo grep '^ACLIV_WEB_PASSWORD=' /opt/acliv/deploy/.env
 ```
 
-关闭验证后所有 Web 路由均可直接访问，请仅在可信网络中使用。
+服务直接监听 `17860`，登录和会话内容通过明文 HTTP 传输。
+
+用 `docker logs -f acliv` 查看日志，`docker restart acliv` 重启。升级保留密码、配置和数据卷。详见 [Web 部署与管理](docs/LINUX_DEPLOY_OPTIMIZATION_PLAN.md)。
 
 ## 项目结构
 

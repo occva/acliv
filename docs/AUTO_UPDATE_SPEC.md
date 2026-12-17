@@ -191,7 +191,7 @@ GET /api/app/update-check
   "latestBuildRef": "<git-sha-or-build-id>",
   "updateAvailable": true,
   "releaseUrl": "https://example.com/releases/latest",
-  "updateCommand": "docker pull <image>:latest && docker compose up -d"
+  "updateCommand": "curl -fsSL https://raw.githubusercontent.com/occva/acliv/master/deploy/install.sh | sudo env ACLIV_VERSION=latest bash"
 }
 ```
 

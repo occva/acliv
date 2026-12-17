@@ -208,12 +208,9 @@ impl GhcrImageRef {
             .with_code("update.unsupported_image"));
         };
         let repository = repository
-            .split('@')
+            .split(['@', ':'])
             .next()
-            .unwrap_or(repository)
-            .rsplit_once(':')
-            .map(|(repo, _tag)| repo)
-            .unwrap_or(repository)
+            .unwrap_or_default()
             .trim_matches('/');
 
         if repository.is_empty() || !repository.contains('/') {
@@ -236,10 +233,6 @@ impl GhcrImageRef {
 
     fn token_scope(&self) -> String {
         format!("repository:{}:pull", self.repository)
-    }
-
-    fn latest_image(&self) -> String {
-        format!("ghcr.io/{}:latest", self.repository)
     }
 }
 
@@ -497,14 +490,25 @@ fn get_env_string(key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn get_build_ref() -> Option<String> {
-    get_env_string("ACLIV_BUILD_REF").filter(|value| {
-        let normalized = value.to_ascii_lowercase();
-        normalized != "unknown" && normalized != "local-dev"
-    })
+fn is_build_ref(value: &str) -> bool {
+    !value.is_empty()
+        && !value.eq_ignore_ascii_case("unknown")
+        && !value.eq_ignore_ascii_case("local-dev")
 }
 
-async fn fetch_latest_image_info(image: &str) -> Result<LatestImageInfo, AppError> {
+fn get_build_ref() -> Option<String> {
+    get_env_string("ACLIV_BUILD_REF").filter(|value| is_build_ref(value))
+}
+
+fn update_target(channel: Option<&str>) -> (&'static str, &'static str) {
+    if channel == Some("stable") {
+        ("stable", "curl -fsSL https://raw.githubusercontent.com/occva/acliv/master/deploy/install.sh | sudo bash")
+    } else {
+        ("latest", "curl -fsSL https://raw.githubusercontent.com/occva/acliv/master/deploy/install.sh | sudo env ACLIV_VERSION=latest bash")
+    }
+}
+
+async fn fetch_latest_image_info(image: &str, tag: &str) -> Result<LatestImageInfo, AppError> {
     let image_ref = GhcrImageRef::parse(image)?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -516,16 +520,16 @@ async fn fetch_latest_image_info(image: &str) -> Result<LatestImageInfo, AppErro
     let accept_manifest =
         "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
     let manifest_response = client
-        .get(image_ref.manifest_url("latest"))
+        .get(image_ref.manifest_url(tag))
         .header(reqwest_header::ACCEPT, accept_manifest)
         .bearer_auth(&token)
         .send()
         .await
-        .map_err(|e| AppError::internal(format!("Docker latest check failed: {e}")))?;
+        .map_err(|e| AppError::internal(format!("Docker {tag} check failed: {e}")))?;
 
     if !manifest_response.status().is_success() {
         return Err(AppError::internal(format!(
-            "Docker latest check failed: {}",
+            "Docker {tag} check failed: {}",
             manifest_response.status()
         )));
     }
@@ -536,11 +540,11 @@ async fn fetch_latest_image_info(image: &str) -> Result<LatestImageInfo, AppErro
         .and_then(|value| value.to_str().ok())
         .map(str::to_string)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| AppError::internal("Docker latest digest is missing"))?;
+        .ok_or_else(|| AppError::internal(format!("Docker {tag} digest is missing")))?;
     let manifest = manifest_response
         .json::<Value>()
         .await
-        .map_err(|e| AppError::internal(format!("Docker latest manifest is invalid: {e}")))?;
+        .map_err(|e| AppError::internal(format!("Docker {tag} manifest is invalid: {e}")))?;
     let config_digest = find_config_digest(&client, &token, &image_ref, &manifest).await?;
     let build_ref = if let Some(config_digest) = config_digest {
         fetch_image_build_ref(&client, &token, &image_ref, &config_digest).await?
@@ -585,6 +589,22 @@ async fn fetch_ghcr_token(
         .ok_or_else(|| AppError::internal("Docker registry auth token is missing"))
 }
 
+fn platform_digest<'a>(manifest: &'a Value, arch: &str) -> Option<&'a str> {
+    let architecture = match arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        _ => return None,
+    };
+    manifest["manifests"].as_array()?.iter().find_map(|entry| {
+        let platform = &entry["platform"];
+        if platform["os"] == "linux" && platform["architecture"] == architecture {
+            entry["digest"].as_str().filter(|digest| !digest.is_empty())
+        } else {
+            None
+        }
+    })
+}
+
 async fn find_config_digest(
     client: &reqwest::Client,
     token: &str,
@@ -600,35 +620,12 @@ async fn find_config_digest(
         return Ok(Some(config_digest));
     }
 
-    let child_digest = manifest
-        .get("manifests")
-        .and_then(Value::as_array)
-        .and_then(|manifests| {
-            manifests
-                .iter()
-                .find(|entry| {
-                    entry
-                        .get("platform")
-                        .and_then(|platform| platform.get("os"))
-                        .and_then(Value::as_str)
-                        == Some("linux")
-                        && entry
-                            .get("platform")
-                            .and_then(|platform| platform.get("architecture"))
-                            .and_then(Value::as_str)
-                            == Some("amd64")
-                })
-                .or_else(|| manifests.first())
-        })
-        .and_then(|entry| entry.get("digest"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let Some(child_digest) = child_digest else {
+    let Some(child_digest) = platform_digest(manifest, env::consts::ARCH) else {
         return Ok(None);
     };
 
     let response = client
-        .get(image_ref.manifest_url(&child_digest))
+        .get(image_ref.manifest_url(child_digest))
         .header(
             reqwest_header::ACCEPT,
             "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json",
@@ -690,7 +687,8 @@ async fn fetch_image_build_ref(
         .get("config")
         .and_then(|config| config.get("Env"))
         .and_then(Value::as_array)
-        .and_then(|env| find_env_value(env, "ACLIV_BUILD_REF")))
+        .and_then(|env| find_env_value(env, "ACLIV_BUILD_REF"))
+        .filter(|value| is_build_ref(value)))
 }
 
 fn find_env_value(values: &[Value], key: &str) -> Option<String> {
@@ -699,8 +697,8 @@ fn find_env_value(values: &[Value], key: &str) -> Option<String> {
         .iter()
         .filter_map(Value::as_str)
         .find_map(|value| value.strip_prefix(&prefix))
+        .map(str::trim)
         .map(str::to_string)
-        .filter(|value| !value.is_empty())
 }
 
 fn parse_env_bool(key: &str, default: bool) -> bool {
@@ -844,17 +842,18 @@ async fn get_app_version() -> Json<ApiResult<AppVersionInfo>> {
 
 async fn check_app_update() -> Result<Json<ApiResult<AppUpdateCheckResponse>>, AppError> {
     let image = get_env_string("ACLIV_IMAGE").unwrap_or_else(|| "ghcr.io/occva/acliv".to_string());
-    let latest_image = GhcrImageRef::parse(&image)?.latest_image();
+    let (latest_tag, update_command) =
+        update_target(get_env_string("ACLIV_UPDATE_CHANNEL").as_deref());
     let current_tag = get_env_string("ACLIV_IMAGE_TAG")
         .or_else(|| get_env_string("ACLIV_VERSION"))
         .unwrap_or_else(|| "latest".to_string());
     let current_build_ref = get_build_ref();
-    let latest = fetch_latest_image_info(&image).await?;
-    let update_available = match (&current_build_ref, &latest.build_ref) {
-        (Some(current), Some(latest_ref)) => Some(current != latest_ref),
-        _ if current_tag == "latest" => None,
-        _ => Some(true),
-    };
+    let latest = fetch_latest_image_info(&image, latest_tag).await?;
+    // A release tag and a moving channel can refer to the same build.
+    let update_available = current_build_ref
+        .as_ref()
+        .zip(latest.build_ref.as_ref())
+        .map(|(current, target)| current != target);
 
     Ok(Json(ApiResult {
         ok: true,
@@ -862,15 +861,15 @@ async fn check_app_update() -> Result<Json<ApiResult<AppUpdateCheckResponse>>, A
             runtime: "web".to_string(),
             update_channel: "docker-image".to_string(),
             current_version: env!("CARGO_PKG_VERSION").to_string(),
-            current_image: image.clone(),
+            current_image: image,
             current_tag,
             current_build_ref,
-            latest_tag: "latest".to_string(),
+            latest_tag: latest_tag.to_string(),
             latest_digest: latest.digest,
             latest_build_ref: latest.build_ref,
             update_available,
             release_url: "https://github.com/occva/acliv/releases/latest".to_string(),
-            update_command: format!("docker pull {latest_image} && docker compose up -d"),
+            update_command: update_command.to_string(),
         },
     }))
 }
@@ -1239,5 +1238,46 @@ fn map_search_index_error(error: search_index::SearchIndexError) -> AppError {
     match error {
         search_index::SearchIndexError::NotFound(message) => AppError::not_found(message),
         search_index::SearchIndexError::Internal(message) => AppError::internal(message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn selects_linux_manifest_for_each_supported_architecture() {
+        let index = json!({"manifests": [
+            {"platform": {"os": "unknown", "architecture": "unknown"}, "digest": "attestation"},
+            {"platform": {"os": "windows", "architecture": "amd64"}, "digest": "windows"},
+            {"platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}, "digest": "arm"},
+            {"platform": {"os": "linux", "architecture": "amd64"}, "digest": "x86"}
+        ]});
+        assert_eq!(platform_digest(&index, "x86_64"), Some("x86"));
+        assert_eq!(platform_digest(&index, "aarch64"), Some("arm"));
+        assert_eq!(platform_digest(&index, "riscv64"), None);
+    }
+
+    #[test]
+    fn missing_native_digest_never_uses_another_platform() {
+        let index = json!({"manifests": [
+            {"platform": {"os": "linux", "architecture": "amd64"}, "digest": "x86"},
+            {"digest": "no-platform"},
+            {"platform": {"os": "linux", "architecture": "arm64"}},
+            {"platform": {"os": "linux", "architecture": "arm64"}, "digest": ""}
+        ]});
+        assert_eq!(platform_digest(&index, "aarch64"), None);
+    }
+
+    #[test]
+    fn update_commands_follow_the_installed_channel() {
+        let (tag, command) = update_target(Some("stable"));
+        assert_eq!(tag, "stable");
+        assert!(command.ends_with("/deploy/install.sh | sudo bash"));
+        let (tag, command) = update_target(Some("latest"));
+        assert_eq!(tag, "latest");
+        assert!(command.contains("ACLIV_VERSION=latest"));
+        assert_eq!(update_target(None), update_target(Some("latest")));
     }
 }

@@ -5,7 +5,7 @@ on:
     branches:
       - master
     tags:
-      - "v*"
+      - "v[0-9]+.[0-9]+.[0-9]+"
     paths:
       - ".github/workflows/docker-release.yml"
       - ".dockerignore"
@@ -33,30 +33,81 @@ permissions:
   contents: read
   packages: write
 
-jobs:
-  docker:
-    if: github.ref_type != 'tag'
-    concurrency:
-      group: docker-build-${{ inputs.version || github.sha }}
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+concurrency:
+  group: docker-build-${{ inputs.version || github.ref }}
+  cancel-in-progress: false
 
-      - name: Checkout requested tag
-        if: ${{ inputs.version != '' }}
+env:
+  IMAGE: ghcr.io/occva/acliv
+  RELEASE_TAG_PATTERN: '^v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$'
+
+jobs:
+  prepare:
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      build_ref: ${{ steps.source.outputs.build_ref }}
+      image_tag: ${{ steps.source.outputs.image_tag }}
+    steps:
+      - name: Resolve one source commit for both platforms
+        id: source
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version || (github.ref_type == 'tag' && github.ref_name) || '' }}
         run: |
-          dockerfile="$(mktemp)"
-          cp deploy/Dockerfile "$dockerfile"
-          clean_version="${{ inputs.version }}"
-          clean_version="${clean_version#v}"
-          git fetch --depth=1 --force origin "refs/tags/v${clean_version}:refs/tags/v${clean_version}"
-          git checkout "v${clean_version}"
-          cp "$dockerfile" deploy/Dockerfile
-          rm -f "$dockerfile"
+          set -euo pipefail
+          build_ref="$GITHUB_SHA"
+          if [[ -n "$VERSION" ]]; then
+            image_tag="${VERSION#v}"
+            if [[ ! "v$image_tag" =~ $RELEASE_TAG_PATTERN ]]; then
+              echo 'Expected a release version like 1.2.3 or v1.2.3' >&2
+              exit 1
+            fi
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              build_ref="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/v$image_tag" --jq .sha)"
+            fi
+          elif [[ "$GITHUB_REF" == refs/heads/master ]]; then
+            image_tag="sha-${build_ref::7}"
+          else
+            echo 'Select master or specify a release version.' >&2
+            exit 1
+          fi
+          echo "build_ref=$build_ref" >> "$GITHUB_OUTPUT"
+          echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    outputs:
+      amd64: ${{ steps.digest.outputs.amd64 }}
+      arm64: ${{ steps.digest.outputs.arm64 }}
+    steps:
+      - name: Checkout image source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.build_ref }}
+          persist-credentials: false
+
+      - name: Use the dispatch revision's Dockerfile for backfills
+        if: inputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/deploy/Dockerfile?ref=$GITHUB_SHA" > deploy/Dockerfile
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -68,53 +119,31 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Prepare image metadata
-        id: prep
-        shell: bash
-        run: |
-          image="ghcr.io/occva/acliv"
-          manual_version="${{ inputs.version }}"
-          if [[ -n "${manual_version}" ]]; then
-            clean_version="${manual_version#v}"
-            version="v${clean_version}"
-            tags="${image}:${version},${image}:${clean_version},${image}:latest"
-            image_tag="${clean_version}"
-            build_ref="$(git rev-parse HEAD)"
-          else
-            short_sha="${GITHUB_SHA::7}"
-            tags="${image}:latest,${image}:sha-${short_sha}"
-            image_tag="sha-${short_sha}"
-            build_ref="${GITHUB_SHA}"
-          fi
-          {
-            echo "image=${image}"
-            echo "tags=${tags}"
-            echo "image_tag=${image_tag}"
-            echo "build_ref=${build_ref}"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Build and push image
+      - name: Build and push by digest
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           file: deploy/Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.prep.outputs.tags }}
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
           build-args: |
-            ACLIV_IMAGE_TAG=${{ steps.prep.outputs.image_tag }}
-            ACLIV_BUILD_REF=${{ steps.prep.outputs.build_ref }}
-          cache-from: type=gha,scope=acliv-web
-          cache-to: type=gha,mode=max,scope=acliv-web
+            ACLIV_IMAGE_TAG=${{ needs.prepare.outputs.image_tag }}
+            ACLIV_BUILD_REF=${{ needs.prepare.outputs.build_ref }}
+          cache-from: type=gha,scope=acliv-web-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=acliv-web-${{ matrix.arch }}
           provenance: false
 
-  release-tags:
-    name: Publish Docker release tags
-    if: github.ref_type == 'tag'
+      - name: Export platform digest
+        id: digest
+        run: echo "${{ matrix.arch }}=${{ steps.build.outputs.digest }}" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
-      group: docker-tags-${{ github.sha }}
+      group: docker-publish-${{ startsWith(needs.prepare.outputs.image_tag, 'sha-') && 'latest' || 'stable' }}
       cancel-in-progress: false
     steps:
       - name: Set up Docker Buildx
@@ -127,35 +156,28 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Wait for the master image
+      - name: Publish multi-platform manifest
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_TAG: ${{ needs.prepare.outputs.image_tag }}
+          BUILD_REF: ${{ needs.prepare.outputs.build_ref }}
+          AMD64: ${{ needs.build.outputs.amd64 }}
+          ARM64: ${{ needs.build.outputs.arm64 }}
         run: |
           set -euo pipefail
-          source="ghcr.io/occva/acliv:sha-${GITHUB_SHA::7}"
-          for _ in {1..120}; do
-            docker buildx imagetools inspect "$source" >/dev/null 2>&1 && exit 0
-            sleep 5
-          done
-          echo "Master image was not published for ${GITHUB_SHA}: ${source}" >&2
-          exit 1
-
-      - name: Publish version metadata layer
-        shell: bash
-        run: |
-          set -euo pipefail
-          image="ghcr.io/occva/acliv"
-          source="${image}:sha-${GITHUB_SHA::7}"
-          version="${GITHUB_REF_NAME#v}"
-          cat > /tmp/Dockerfile.release-metadata <<EOF
-          FROM ${source}
-          ENV ACLIV_IMAGE_TAG=${version}
-          EOF
-          docker buildx build \
-            --file /tmp/Dockerfile.release-metadata \
-            --platform linux/amd64 \
-            --provenance=false \
-            --push \
-            --tag "${image}:${GITHUB_REF_NAME}" \
-            --tag "${image}:${version}" \
-            --tag "${image}:latest" \
-            /tmp
+          tags=(-t "$IMAGE:$IMAGE_TAG")
+          if [[ "$IMAGE_TAG" == sha-* ]]; then
+            tags+=(-t "$IMAGE:latest")
+          else
+            tags+=(-t "$IMAGE:v$IMAGE_TAG")
+            # Check at publication time so backfills and late builds cannot roll stable back.
+            newest="$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name' \
+              | grep -E "$RELEASE_TAG_PATTERN" | sort -V | tail -n 1)"
+            if [[ "v$IMAGE_TAG" == "$newest" ]]; then
+              tags+=(-t "$IMAGE:stable")
+            fi
+          fi
+          docker buildx imagetools create "${tags[@]}" \
+            --annotation "index:org.opencontainers.image.revision=$BUILD_REF" \
+            "$IMAGE@$AMD64" "$IMAGE@$ARM64"
