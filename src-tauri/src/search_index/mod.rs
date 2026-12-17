@@ -551,6 +551,86 @@ mod tests {
     }
 
     #[test]
+    fn hermes_path_override_can_select_one_store_and_reset_to_the_active_home() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let temp = tempdir().unwrap();
+        let home = temp.path().join("agent");
+        let store = home.join("profiles/work/state.db");
+        fs::create_dir_all(store.parent().unwrap()).unwrap();
+        fs::File::create(&store).unwrap();
+        let _env = EnvGuard::set_many(&[
+            ("ACLIV_HOME", temp.path().to_str().unwrap()),
+            ("ACLIV_HERMES_DIR", ""),
+            ("HERMES_HOME", home.to_str().unwrap()),
+        ]);
+        let selected = crate::paths::set_provider_path("hermes", store.to_str().unwrap()).unwrap();
+        assert!(selected.readable);
+        assert_eq!(PathBuf::from(selected.path), store);
+        let reset = crate::paths::reset_provider_path("hermes").unwrap();
+        assert_eq!(PathBuf::from(reset.path), home);
+        let _override = EnvGuard::set_many(&[("ACLIV_HERMES_DIR", store.to_str().unwrap())]);
+        assert!(crate::paths::set_provider_path("hermes", home.to_str().unwrap()).is_err());
+        assert_eq!(crate::paths::get_provider_base_dir("hermes").unwrap(), store);
+    }
+
+    #[test]
+    fn hermes_profiles_with_the_same_id_remain_independent_during_refresh() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = SearchFixture::new();
+        let home = fixture._tempdir.path().join(".hermes");
+        let profile = home.join("profiles/team");
+        fs::create_dir_all(&profile).unwrap();
+        let create_store = |dir: &std::path::Path, text: &str| {
+            let conn = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, model TEXT,
+                    started_at REAL, ended_at REAL, input_tokens INTEGER, output_tokens INTEGER,
+                    parent_session_id TEXT);
+                 CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT,
+                    content TEXT, tool_calls TEXT, tool_name TEXT, tool_call_id TEXT, timestamp REAL);
+                 INSERT INTO sessions VALUES ('7','cli','demo',100,NULL,5,1,NULL);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (session_id,role,content,timestamp) VALUES ('7','user',?1,100.5)",
+                [text],
+            )
+            .unwrap();
+            conn
+        };
+        let _main = create_store(&home, "magellan");
+        let team = create_store(&profile, "andromeda");
+        assert_eq!(rebuild_index().unwrap().error_sessions, 0);
+        let sessions = list_indexed_sessions(10, Some("hermes")).unwrap();
+        assert_eq!(sessions.len(), 2);
+        assert_ne!(sessions[0].session_id, sessions[1].session_id);
+        let search = |term| search_content(term, 10, Some("hermes"), None, None, None).unwrap();
+        let first = search("magellan");
+        let second = search("andromeda");
+        assert_eq!(first.total_count, 1);
+        assert_eq!(second.total_count, 1);
+        assert_ne!(first.hits[0].session_id, second.hits[0].session_id);
+        let source = &second.hits[0].source_path;
+        let messages = get_indexed_session_messages("hermes", source).unwrap();
+        assert_eq!(messages[0].content, "andromeda");
+        assert!(crate::session_manager::delete_session("hermes", "7", source).is_err());
+
+        team.execute(
+            "INSERT INTO messages (session_id,role,content,timestamp) VALUES ('7','assistant','perseus',102)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(refresh_index().unwrap().updated_sessions, 1);
+        assert_eq!(search("perseus").hits[0].source_path, *source);
+        assert_eq!(search("magellan").total_count, 1);
+    }
+
+    #[test]
     fn refresh_preserves_sqlite_provider_rows_when_scan_fails() {
         let _guard = env_lock()
             .lock()
@@ -660,6 +740,10 @@ mod tests {
                 ("ACLIV_PI_DIR", pi_sessions.to_string_lossy().as_ref()),
                 ("ACLIV_OMP_DIR", omp_sessions.to_string_lossy().as_ref()),
                 ("ACLIV_DSH_DIR", dsh_sessions.to_string_lossy().as_ref()),
+                (
+                    "ACLIV_HERMES_DIR",
+                    base.join(".hermes").to_string_lossy().as_ref(),
+                ),
             ]);
 
             let fixture = Self {

@@ -29,15 +29,19 @@
   interface ProjectInfo { name: string; conversation_count: number; latest_date: string; }
   interface ConvSummary {
     session_id: string; project_path: string; source_type: string;
+    display_id: string;
     title: string; timestamp: string; message_count: number; date: string;
+    summary?: string;
   }
   interface Stats { projects_count: number; conversations_count: number; messages_count: number; }
   interface SearchResultLocal {
     project: string;
     source_type: string;
     session_id: string;
+    display_id: string;
     title: string;
     date: string;
+    summary?: string;
     snippet?: string;
     match_role?: string;
     match_seq?: number;
@@ -215,6 +219,7 @@
     pi: 'Pi Sessions',
     omp: 'OMP Sessions',
     dsh: 'DSH Sessions',
+    hermes: 'Hermes Sessions',
   };
 
   function formatTimestamp(ms?: number): string {
@@ -263,6 +268,11 @@
   function sessionWorkspaceDir(s?: SessionMeta | null): string {
     return s?.cwd?.trim() || s?.projectDir?.trim() || '';
   }
+  function displaySessionId(session: SessionMeta): string {
+    if (session.providerId !== 'hermes' || !session.sourcePath) return session.sessionId;
+    // Hermes 的内部 ID 用于区分档案，虚拟路径的片段保留原始会话 ID。
+    return decodeURIComponent(session.sourcePath.slice(session.sourcePath.lastIndexOf('#') + 1));
+  }
   function sessionCacheKey(s: SessionMeta): string {
     return `${s.providerId}:${s.sourcePath ?? s.sessionId}`;
   }
@@ -275,8 +285,8 @@
       sessionId: indexed.sessionId,
       title: indexed.title,
       summary: indexed.summary,
-      projectDir: indexed.project,
-      cwd: indexed.cwd ?? indexed.project,
+      projectDir: indexed.providerId === 'hermes' ? null : indexed.project,
+      cwd: indexed.providerId === 'hermes' ? null : indexed.cwd ?? indexed.project,
       model: indexed.model,
       createdAt: indexed.createdAt,
       lastActiveAt: indexed.lastActiveAt,
@@ -291,7 +301,9 @@
       .filter(s => s.providerId === source && sessionDir(s) === project)
       .map(s => ({
         session_id: s.sessionId, project_path: s.projectDir ?? '',
+        display_id: displaySessionId(s),
         source_type: s.providerId, title: sessionTitle(s),
+        summary: s.providerId === 'hermes' ? s.summary : undefined,
         timestamp: formatTimestamp(s.lastActiveAt ?? s.createdAt),
         message_count: sessionMessageCount(s),
         date: formatTimestamp(s.lastActiveAt ?? s.createdAt),
@@ -324,8 +336,10 @@
         nextConversations.push({
           session_id: session.sessionId,
           project_path: session.projectDir ?? '',
+          display_id: displaySessionId(session),
           source_type: session.providerId,
           title: sessionTitle(session),
+          summary: session.providerId === 'hermes' ? session.summary : undefined,
           timestamp: formatTimestamp(displayAt),
           message_count: messageCount,
           date: formatTimestamp(displayAt),
@@ -374,7 +388,7 @@
   let conversations = $state<ConvSummary[]>([]);
   let currentConversation = $state<any>(null);
   let stats = $state<Stats>({ projects_count: 0, conversations_count: 0, messages_count: 0 });
-  const sources = ['claude', 'codex', 'gemini', 'openclaw', 'opencode', 'pi', 'omp', 'dsh'];
+  const sources = ['claude', 'codex', 'gemini', 'openclaw', 'opencode', 'pi', 'omp', 'dsh', 'hermes'];
   let currentSource = $state(getStoredSource() ?? sources[0]);
 
   // UI State
@@ -607,11 +621,10 @@
   function routeSessionId(): string | null {
     if (!isWebMode) return null;
 
-    const pathname = decodeURIComponent(window.location.pathname || '/');
-    const segments = pathname.split('/').filter(Boolean);
+    const segments = window.location.pathname.split('/').filter(Boolean);
     if (segments.length !== 1) return null;
 
-    return segments[0]?.trim() || null;
+    return decodeURIComponent(segments[0]).trim() || null;
   }
 
   function updateConversationRoute(sessionId: string | null, mode: Exclude<RouteMode, 'none'> = 'push') {
@@ -899,7 +912,7 @@
     if (sinceTs !== null && activeTs < sinceTs) return false;
 
     const needle = query.toLowerCase();
-    return [session.sessionId, session.title, session.summary, session.projectDir]
+    return [displaySessionId(session), session.title, session.summary, session.projectDir]
       .some(field => field?.toLowerCase().includes(needle));
   }
 
@@ -1440,7 +1453,7 @@
   }
 
   function canDeleteSession(session: SessionMeta | null): boolean {
-      if (!session?.sourcePath) return false;
+      if (!session?.sourcePath || session.providerId === 'hermes') return false;
       const databaseBacked = (session.providerId === 'opencode' || session.providerId === 'openclaw')
           && session.sourcePath.includes('#');
       return !databaseBacked;
@@ -2408,6 +2421,8 @@
           source_type: s.providerId,
           session_id: s.sessionId,
           title: sessionTitle(s),
+          display_id: displaySessionId(s),
+          summary: s.providerId === 'hermes' ? s.summary : undefined,
           date: formatTimestamp(s.lastActiveAt ?? s.createdAt),
           sort_ts: s.lastActiveAt ?? s.createdAt ?? 0,
         }))
@@ -2464,7 +2479,9 @@
                   project: hit.project,
                   source_type: hit.providerId,
                   session_id: hit.sessionId,
+                  display_id: displaySessionId(hit),
                   title: hit.sessionTitle,
+                  summary: hit.providerId === 'hermes' ? getSessionById(hit.sessionId, hit.providerId)?.summary : undefined,
                   date: formatTimestamp(hit.messageTimestamp ?? hit.lastActiveAt),
                   snippet: hit.snippet,
                   match_role: hit.messageRole === 'assistant' ? 'assistant' : 'user',
@@ -2860,6 +2877,7 @@
           pi: 'Pi',
           omp: 'OMP',
           dsh: 'DSH',
+          hermes: 'Hermes Agent',
       } as Record<string, string>)[providerId] ?? providerId;
   }
 
@@ -3036,20 +3054,12 @@
           pi: theme === 'dark' ? 'pi.png' : 'pi-light.png',
           omp: 'omp.png',
           dsh: 'deepseek.png',
+          hermes: theme === 'dark' ? 'hermes.png' : 'hermes-light.png',
       };
       return `./brands/${filenames[source] ?? 'claude-code.png'}`;
   }
 
-  const sourceLabel = $derived(({
-      'claude': 'Claude CLI',
-      'codex': 'Codex',
-      'gemini': 'Gemini CLI',
-      'openclaw': 'OpenClaw',
-      'opencode': 'OpenCode',
-      'pi': 'Pi',
-      'omp': 'OMP',
-      'dsh': 'DSH'
-  } as Record<string, string>)[currentSource] || t('common.history'));
+  const sourceLabel = $derived(providerDisplayName(currentSource) || t('common.history'));
   const selectedSession = $derived(
       currentConversation
           ? getSessionById(currentConversation.session_id, currentConversation.source_type)
@@ -3307,10 +3317,11 @@
                         <div class="conversation-title">
                             <span>{conv.title}</span>
                             {#if showSessionIds}
-                                <span class="conversation-session-id">{formatConversationSessionId(conv.session_id)}</span>
+                                <span class="conversation-session-id">{formatConversationSessionId(conv.display_id)}</span>
                             {/if}
                         </div>
                         <div class="conversation-meta">
+                            {#if conv.summary}<span class="meta-item">{conv.summary}</span>{/if}
                             <span class="meta-item"><MessageSquare size={12} /> {t('common.count.messages', { count: conv.message_count })}</span>
                             <span class="meta-item"><Clock size={12} /> {conv.date}</span>
                         </div>
@@ -3367,9 +3378,12 @@
                 <div class="conversation-header" bind:this={conversationHeaderElement}>
                     <div class="conversation-info">
                         {#if showSessionIds}
-                            <span><MessageSquare size={12} /> {t('common.id')}: {currentConversation.session_id}</span>
+                            <span><MessageSquare size={12} /> {t('common.id')}: {selectedSession ? displaySessionId(selectedSession) : currentConversation.session_id}</span>
                         {/if}
                         <span><Clock size={12} /> {currentConversation.timestamp || t('common.na')}</span>
+                        {#if selectedSession?.providerId === 'hermes' && selectedSession.summary}
+                            <span>{selectedSession.summary}</span>
+                        {/if}
                         {#if sessionWorkspaceDir(selectedSession)}
                             <div class="menu-anchor project-menu-anchor">
                                 <button
@@ -3672,7 +3686,7 @@
                           <div class="conversation-title">
                               <span>{result.title}</span>
                               {#if showSessionIds}
-                                  <span class="conversation-session-id">{formatConversationSessionId(result.session_id)}</span>
+                                  <span class="conversation-session-id">{formatConversationSessionId(result.display_id)}</span>
                               {/if}
                           </div>
                           {#if result.snippet}
@@ -3680,6 +3694,7 @@
                           {/if}
                            <div class="conversation-meta">
                                 <span class="meta-item"><Folder size={12} /> {result.project}</span>
+                                {#if result.summary}<span class="meta-item">{result.summary}</span>{/if}
                                 <span class="meta-item"><Clock size={12} /> {result.date}</span>
                            </div>
                       </button>
@@ -4131,6 +4146,7 @@
                                   </div>
                                   <div class="index-library-meta">
                                       <span class="meta-item"><Folder size={12} /> {item.projectName || baseName(item.project) || item.project}</span>
+                                      {#if item.providerId === 'hermes' && item.summary}<span class="meta-item">{item.summary}</span>{/if}
                                       <span class="meta-item"><MessageSquare size={12} /> {t('common.count.messages', { count: item.messageCount })}</span>
                                       <span class="meta-item"><Clock size={12} /> {formatTimestamp(item.lastActiveAt ?? item.createdAt)}</span>
                                   </div>

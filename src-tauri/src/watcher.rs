@@ -16,9 +16,6 @@ use crate::search_index;
 use crate::search_index::types::IndexedSourceRef;
 
 const SEARCH_INDEX_SYNC_EVENT: &str = "search-index-sync";
-const PROVIDERS: [&str; 8] = [
-    "claude", "codex", "gemini", "openclaw", "opencode", "pi", "omp", "dsh",
-];
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -253,8 +250,12 @@ fn watch_loop(app_handle: AppHandle, provider_roots: Vec<(String, PathBuf)>) -> 
 
 fn collect_watch_roots() -> Result<Vec<(String, PathBuf)>, String> {
     let mut roots = Vec::new();
-    for provider in PROVIDERS {
-        let root = crate::paths::get_provider_base_dir(provider)?;
+    for provider in crate::paths::provider_ids() {
+        let mut root = crate::paths::get_provider_base_dir(provider)?;
+        if provider == "hermes" && root.is_file() {
+            // A WAL update happens beside the selected database, not in the database file.
+            root.pop();
+        }
         if root.exists() {
             roots.push((provider.to_string(), root.clone()));
         }
@@ -296,6 +297,14 @@ fn extract_changed_sources(
     for path in paths {
         for (provider_id, root) in provider_roots {
             if !path.starts_with(root) {
+                continue;
+            }
+            if provider_id == "hermes"
+                && !matches!(
+                    path.file_name().and_then(|name| name.to_str()),
+                    Some("state.db" | "state.db-wal")
+                )
+            {
                 continue;
             }
 

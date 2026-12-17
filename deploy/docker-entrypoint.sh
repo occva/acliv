@@ -73,7 +73,8 @@ for provider in \
   "OpenCode:${ACLIV_OPENCODE_DIR:-}" \
   "Pi:${ACLIV_PI_DIR:-}" \
   "OMP:${ACLIV_OMP_DIR:-}" \
-  "DSH:${ACLIV_DSH_DIR:-}"
+  "DSH:${ACLIV_DSH_DIR:-}" \
+  "Hermes Agent:${ACLIV_HERMES_DIR:-}"
 do
   label="${provider%%:*}"
   path="${provider#*:}"

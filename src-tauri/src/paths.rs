@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const PROVIDERS: [ProviderDefinition; 8] = [
+const PROVIDERS: &[ProviderDefinition] = &[
     ProviderDefinition {
         id: "claude",
         name: "Claude",
@@ -67,6 +67,14 @@ const PROVIDERS: [ProviderDefinition; 8] = [
         env_var: "ACLIV_DSH_DIR",
         hidden_dir_name: ".dsh",
         data_subdir: "sessions",
+        default_kind: ProviderDefaultKind::HomeHidden,
+    },
+    ProviderDefinition {
+        id: "hermes",
+        name: "Hermes Agent",
+        env_var: "ACLIV_HERMES_DIR",
+        hidden_dir_name: ".hermes",
+        data_subdir: "",
         default_kind: ProviderDefaultKind::HomeHidden,
     },
 ];
@@ -141,6 +149,9 @@ fn config_path() -> PathBuf {
 }
 
 fn normalize_data_dir(path: PathBuf, leaf: &str) -> PathBuf {
+    if leaf.is_empty() {
+        return path;
+    }
     if path
         .file_name()
         .map(|value| value == OsStr::new(leaf))
@@ -176,6 +187,10 @@ fn resolve_provider_dir(env_name: &str, hidden_dir_name: &str, data_subdir: &str
     resolve_tool_data_dir(hidden_dir_name, data_subdir)
 }
 
+pub(crate) fn provider_ids() -> impl Iterator<Item = &'static str> {
+    PROVIDERS.iter().map(|definition| definition.id)
+}
+
 fn provider_definition(provider_id: &str) -> Option<&'static ProviderDefinition> {
     PROVIDERS.iter().find(|provider| provider.id == provider_id)
 }
@@ -203,6 +218,11 @@ fn save_config(config: &PathConfig) -> Result<(), String> {
 }
 
 fn resolve_provider_default(definition: &ProviderDefinition) -> PathBuf {
+    if definition.id == "hermes" {
+        return env_dir("HERMES_HOME")
+            .filter(|home| home.join("state.db").is_file() || home.join("profiles").is_dir())
+            .unwrap_or_else(|| home_dir().join(definition.hidden_dir_name));
+    }
     if definition.id == "codex" {
         if let Some(home) = env_dir("CODEX_HOME") {
             let sessions = home.join("sessions");
@@ -280,7 +300,11 @@ pub fn list_provider_paths() -> Vec<ProviderPathInfo> {
         .map(|definition| {
             let (path, source, override_path) = resolve_provider_path(definition);
             let exists = path.exists();
-            let readable = path.read_dir().is_ok();
+            let readable = if definition.id == "hermes" && path.is_file() {
+                fs::File::open(&path).is_ok()
+            } else {
+                path.read_dir().is_ok()
+            };
             ProviderPathInfo {
                 provider_id: definition.id.to_string(),
                 name: definition.name.to_string(),
@@ -314,7 +338,10 @@ pub fn set_provider_path(provider_id: &str, path: &str) -> Result<ProviderPathIn
     if !normalized.exists() {
         return Err(format!("Path not found: {}", normalized.display()));
     }
-    if !normalized.is_dir() {
+    let hermes_db = provider_id == "hermes"
+        && normalized.file_name() == Some(OsStr::new("state.db"))
+        && normalized.is_file();
+    if !normalized.is_dir() && !hermes_db {
         return Err(format!("Path is not a directory: {}", normalized.display()));
     }
 

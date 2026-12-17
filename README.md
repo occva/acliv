@@ -6,7 +6,7 @@ ACLIV 是一个 AI CLI 会话历史查看器，帮助你在一个界面中浏览
 
 ## 功能
 
-- 统一浏览 Claude、Codex、Gemini、OpenClaw、OpenCode、Pi、OMP 和 DSH 会话
+- 统一浏览 Claude、Codex、Gemini、OpenClaw、OpenCode、Pi、OMP、DSH 和 Hermes Agent 会话
 - 按项目和 Provider 分类，按最近活跃时间排序
 - 全文搜索历史消息，并快速跳转到匹配位置
 - 展示 Markdown、代码块、Mermaid、thinking 和工具调用过程
@@ -54,6 +54,8 @@ npm run web:start
 
 默认访问地址为 `http://127.0.0.1:17860`。
 
+Hermes Agent 默认读取 `~/.hermes/state.db` 和 `profiles/*/state.db`，也支持 `HERMES_HOME`。可在设置中选择 Hermes 主目录、单个档案目录或 `state.db` 文件。会话只读，复制的恢复命令包含对应的 `--profile`。
+
 ## Linux 部署
 
 ```bash
@@ -91,3 +93,5 @@ sudo grep '^ACLIV_WEB_PASSWORD=' /opt/acliv/deploy/.env
 ## License
 
 MIT
+
+Hermes Agent 的浅色和深色图标来自 [Wake](https://github.com/iAmCorey/Wake)，© 2026 Corey Chiu，使用 [MIT 许可证](https://github.com/iAmCorey/Wake/blob/main/LICENSE)。

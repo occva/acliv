@@ -41,6 +41,8 @@ docker rm -f acliv  # 删除容器，保留配置和 acliv_app_data 数据卷
 | 本次指定版本 | `sudo env ACLIV_VERSION=1.0.20 bash` |
 | 指定会话所属用户 | `sudo env ACLIV_HOST_HOME=/home/alice bash` |
 
-首次安装时，脚本在调用 sudo 的用户或当前用户的主目录中查找会话。支持 Claude、Codex、Gemini、OpenClaw、OpenCode、Pi、OMP 和 DSH。脚本只读挂载会话目录及对应的归档、索引和数据库文件。要自定义路径，可在 `.env` 中填写工具根目录，例如 `CODEX_DIR=/home/alice/.codex`。留空表示自动查找，设为 `off` 可停用。修改后重新运行安装命令。
+首次安装时，脚本在调用 sudo 的用户或当前用户的主目录中查找会话。支持 Claude、Codex、Gemini、OpenClaw、OpenCode、Pi、OMP、DSH 和 Hermes Agent。脚本只读挂载会话目录及对应的归档、索引和数据库文件。要自定义路径，可在 `.env` 中填写工具根目录，例如 `CODEX_DIR=/home/alice/.codex`。留空表示自动查找，设为 `off` 可停用。修改后重新运行安装命令。
+
+Hermes Agent 默认查找 `~/.hermes`，也可指定 `HERMES_DIR=/home/alice/.hermes` 或单个档案目录。安装器只读挂载主目录和 `profiles/*` 下的 `state.db` 及已有的 `-wal`、`-shm` 文件。新增档案或数据库文件被替换后，重新运行安装命令更新挂载。
 
 旧版单服务部署可复用原配置目录和具名数据卷。使用自定义覆盖配置的实例需先核对端口、网络和挂载，脚本不会自动替换这些实例。

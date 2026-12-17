@@ -54,16 +54,16 @@ export interface AppUpdateCheckInfo {
 
 /** 会话元信息（来自 Rust SessionMeta） */
 export interface SessionMeta {
-    providerId: string;       // 'claude' | 'codex' | 'gemini' | 'openclaw' | 'opencode' | 'pi'
+    providerId: string;
     sessionId: string;
     title?: string;           // 提取自第一条用户消息
-    summary?: string;         // 截断后的摘要
-    projectDir?: string | null; // Gemini 为 null（目录哈希不可逆）
+    summary?: string;         // Hermes 为档案名和渠道，其他来源为摘要
+    projectDir?: string | null; // Gemini 和 Hermes 无项目目录
     cwd?: string | null;
     model?: string | null;
     createdAt?: number;       // 毫秒时间戳
     lastActiveAt?: number;    // 毫秒时间戳
-    sourcePath?: string;      // 源文件路径，用于加载消息详情
+    sourcePath?: string;      // 文件路径或数据库虚拟路径，用于加载消息详情
     resumeCommand?: string;   // 恢复会话的 CLI 命令
     archived?: boolean;
     tokensUsed?: number;

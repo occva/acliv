@@ -6,7 +6,7 @@ die() { echo "$*" >&2; exit 1; }
 
 settings=(BIND_HOST ACLIV_PORT ACLIV_IMAGE ACLIV_UPDATE_CHANNEL ACLIV_DATA_VOLUME ACLIV_RUN_AS_ROOT
   ACLIV_WEB_USERNAME ACLIV_WEB_PASSWORD ACLIV_TOKEN TZ HOST_HOME
-  CLAUDE_DIR CODEX_DIR GEMINI_DIR OPENCLAW_DIR OPENCODE_DIR PI_DIR OMP_DIR DSH_DIR)
+  CLAUDE_DIR CODEX_DIR GEMINI_DIR OPENCLAW_DIR OPENCODE_DIR PI_DIR OMP_DIR DSH_DIR HERMES_DIR)
 
 # Read settings as data, never execute a saved .env as shell code.
 load_config() {
@@ -32,14 +32,20 @@ mount_data() {
   for relative in "$@"; do
     path=$root/$relative
     [[ -e $path ]] || continue
+    if [[ $provider == hermes && ! -f $path ]]; then continue; fi
     [[ $(realpath -e -- "$path") == "$path" && $path != *:* ]] || die "Invalid or linked path: $path"
-    mounts+=(-v "$path:/host-data/$provider/$relative:ro")
+    mounts+=(-v "$path:/host-data/$provider/$prefix$relative:ro")
   done
 }
 
 provider_mounts() {
-  local provider key root agent
-  for provider in claude codex gemini openclaw opencode pi omp dsh; do
+  local provider key root agent prefix profile
+  if [[ -z ${HERMES_DIR:-} && -n ${HERMES_HOME:-} ]] &&
+    [[ -f $HERMES_HOME/state.db || -d $HERMES_HOME/profiles ]]; then
+    HERMES_DIR=$HERMES_HOME
+  fi
+  for provider in claude codex gemini openclaw opencode pi omp dsh hermes; do
+    prefix=''
     key=${provider^^}_DIR
     root=${!key:-$HOST_HOME/.$provider}
     if [[ $provider == opencode && -z ${OPENCODE_DIR:-} ]]; then
@@ -60,6 +66,13 @@ provider_mounts() {
       opencode) mount_data storage opencode{,-next}.db{,-wal,-shm} ;;
       pi|omp) mount_data agent/sessions ;;
       dsh) mount_data sessions ;;
+      hermes)
+        if [[ ${root%/*} == */profiles ]]; then prefix="profiles/${root##*/}/"; fi
+        if [[ -f $root/state.db ]]; then mount_data state.db{,-wal,-shm}; fi
+        for profile in "$root"/profiles/*; do
+          [[ -f $profile/state.db ]] || continue
+          mount_data "profiles/${profile##*/}/state.db"{,-wal,-shm}
+        done ;;
     esac
   done
 }

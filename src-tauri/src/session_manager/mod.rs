@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use providers::{claude, codex, dsh, gemini, openclaw, opencode, pi};
+use providers::{claude, codex, dsh, gemini, hermes, openclaw, opencode, pi};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,6 +158,7 @@ pub(crate) fn scan_sessions_with_status() -> SessionScan {
         let h6 = s.spawn(|| Ok::<_, String>(pi::scan_sessions()));
         let h7 = s.spawn(|| Ok::<_, String>(pi::scan_omp_sessions()));
         let h8 = s.spawn(|| Ok::<_, String>(dsh::scan_sessions()));
+        let h9 = s.spawn(hermes::scan_sessions);
         (
             h1.join(),
             h2.join(),
@@ -167,6 +168,7 @@ pub(crate) fn scan_sessions_with_status() -> SessionScan {
             h6.join(),
             h7.join(),
             h8.join(),
+            h9.join(),
         )
     });
 
@@ -181,6 +183,7 @@ pub(crate) fn scan_sessions_with_status() -> SessionScan {
         ("pi", joined.5),
         ("omp", joined.6),
         ("dsh", joined.7),
+        ("hermes", joined.8),
     ] {
         match result {
             Ok(Ok(sessions)) => groups.push(sessions),
@@ -269,6 +272,7 @@ pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<Session
         "pi" => pi::load_messages(path),
         "omp" => pi::load_messages(path),
         "dsh" => dsh::load_messages(path),
+        "hermes" => hermes::load_messages(path),
         _ => Err(format!("Unsupported provider: {provider_id}")),
     }
 }
@@ -278,6 +282,9 @@ pub fn delete_session(
     session_id: &str,
     source_path: &str,
 ) -> Result<bool, String> {
+    if provider_id == "hermes" {
+        return Err("Hermes Agent sessions are read-only".to_string());
+    }
     let root = crate::paths::get_provider_base_dir(provider_id)?;
     delete_session_with_root(provider_id, session_id, Path::new(source_path), &root)
 }

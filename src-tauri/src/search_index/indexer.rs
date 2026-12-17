@@ -12,10 +12,6 @@ use super::tokenizer;
 use super::types::{RebuildSearchIndexResult, RefreshSearchIndexResult, SearchIndexChangeStatus};
 use super::{SyncProgress, SyncProgressPhase};
 
-const PROVIDERS: [&str; 8] = [
-    "claude", "codex", "gemini", "openclaw", "opencode", "pi", "omp", "dsh",
-];
-
 pub fn rebuild_index(connection: &mut Connection) -> Result<RebuildSearchIndexResult, String> {
     let scan = session_manager::scan_sessions_with_status();
     if !scan.failed_providers.is_empty() {
@@ -317,7 +313,7 @@ fn clear_existing_data(transaction: &Transaction<'_>) -> Result<(), String> {
 fn seed_sources(transaction: &Transaction<'_>) -> Result<HashMap<String, i64>, String> {
     let mut source_ids = HashMap::new();
 
-    for provider in PROVIDERS {
+    for provider in crate::paths::provider_ids() {
         let base_path = crate::paths::get_provider_base_dir(provider)?;
         transaction
             .execute(
@@ -835,8 +831,20 @@ fn indexed_source_missing(connection: &Connection) -> Result<bool, String> {
 
 fn latest_provider_source_mtimes() -> Result<HashMap<String, i64>, String> {
     let mut latest = HashMap::new();
-    for provider in PROVIDERS {
+    for provider in crate::paths::provider_ids() {
         let root = crate::paths::get_provider_base_dir(provider)?;
+        if provider == "hermes" {
+            // A Hermes home also contains credentials, skills and caches. Only inspect session stores.
+            let databases = session_manager::providers::hermes::database_paths(&root)?;
+            if let Some(mtime) = databases
+                .iter()
+                .filter_map(|path| session_manager::providers::utils::sqlite_source_state(path).0)
+                .max()
+            {
+                latest.insert(provider.to_string(), mtime);
+            }
+            continue;
+        }
         let mut roots = vec![root.clone()];
         if provider == "codex"
             && root.file_name().and_then(|value| value.to_str()) == Some("sessions")
@@ -989,6 +997,7 @@ fn provider_bucket(provider_id: &str) -> &'static str {
         "pi" => "Pi Sessions",
         "omp" => "OMP Sessions",
         "dsh" => "DSH Sessions",
+        "hermes" => "Hermes Sessions",
         _ => "Unknown Sessions",
     }
 }

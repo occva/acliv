@@ -108,6 +108,7 @@ ENV ACLIV_OPENCODE_DIR=/host-data/opencode/storage
 ENV ACLIV_PI_DIR=/host-data/pi/agent/sessions
 ENV ACLIV_OMP_DIR=/host-data/omp/agent/sessions
 ENV ACLIV_DSH_DIR=/host-data/dsh/sessions
+ENV ACLIV_HERMES_DIR=/host-data/hermes
 ENV ACLIV_RUN_AS_ROOT=0
 
 EXPOSE 17860
