@@ -332,6 +332,10 @@ html[data-runtime="desktop"][data-platform="macos"] .sidebar {
     padding-top: 32px;
 }
 
+html[data-runtime="desktop"][data-platform="macos"] .sidebar-collapsed main {
+    padding-left: 76px;
+}
+
 html[data-runtime="desktop"][data-platform="macos"] .message-content {
     font-size: 14px;
 }

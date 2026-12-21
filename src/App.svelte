@@ -150,6 +150,7 @@
   const SESSION_ID_VISIBILITY_STORAGE_KEY = 'acliv:show-session-ids';
   const PROCESS_DETAILS_STORAGE_KEY = 'acliv:show-process-details';
   const SIDEBAR_WIDTH_STORAGE_KEY = 'acliv:sidebar-width';
+  const SIDEBAR_COLLAPSED_STORAGE_KEY = 'acliv:sidebar-collapsed';
   const SIDEBAR_DEFAULT_WIDTH = 288;
   const SIDEBAR_MIN_WIDTH = 220;
   const SIDEBAR_MAX_WIDTH = 420;
@@ -442,6 +443,7 @@
   let isSourceDropdownOpen = $state(false);
   let theme = $state(localStorage.getItem('theme') || 'dark');
   let sidebarWidth = $state(getStoredSidebarWidth());
+  let isSidebarCollapsed = $state(localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true');
   let isSidebarResizing = $state(false);
   let sidebarResizeStartX = 0;
   let sidebarResizeStartWidth = SIDEBAR_DEFAULT_WIDTH;
@@ -2398,6 +2400,11 @@
       localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(Math.round(sidebarWidth)));
   }
 
+  function toggleSidebarCollapsed() {
+      isSidebarCollapsed = !isSidebarCollapsed;
+      localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, String(isSidebarCollapsed));
+  }
+
   function startSidebarResize(event: PointerEvent) {
       if (event.button !== 0 || !(event.currentTarget instanceof HTMLElement)) return;
       event.preventDefault();
@@ -2833,6 +2840,12 @@
           return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === '/') {
+          e.preventDefault();
+          if (!e.repeat) toggleSidebarCollapsed();
+          return;
+      }
+
       // Disable global hotkeys while user is typing.
       if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') {
           if (e.key === 'Escape' && closeEscapeTarget({ allowNavigation: false })) e.preventDefault();
@@ -3154,13 +3167,13 @@
   </div>
 </div>
 {:else}
-<div class="relative flex h-screen overflow-hidden" style={`--sidebar-current-width: ${sidebarWidth}px`}>
+<div class={cn('relative flex h-screen overflow-hidden', isSidebarCollapsed && 'sidebar-collapsed')} style={`--sidebar-current-width: ${isSidebarCollapsed ? 0 : sidebarWidth}px`}>
   <div
       class="window-drag-region hidden"
       data-tauri-drag-region
       aria-hidden="true"
   ></div>
-  <aside class="sidebar chrome-scope flex w-[var(--sidebar-width)] max-w-[420px] min-w-[220px] flex-none flex-col overflow-visible border-r border-divider bg-sidebar max-md:fixed max-md:inset-y-0 max-md:-left-full max-md:z-[100] max-md:transition-[left] max-md:duration-300" style={`width: ${sidebarWidth}px`}>
+  <aside class={cn('sidebar chrome-scope flex w-[var(--sidebar-width)] max-w-[420px] min-w-[220px] flex-none flex-col overflow-visible border-r border-divider bg-sidebar max-md:fixed max-md:inset-y-0 max-md:-left-full max-md:z-[100] max-md:transition-[left] max-md:duration-300', isSidebarCollapsed && 'hidden')} style={`width: ${sidebarWidth}px`}>
     <div class="sidebar-content min-h-0 flex-1 overflow-y-auto p-0" id="projectsList">
         <div class="flex flex-col gap-1 p-2">
             {#each projects as project}
@@ -3302,7 +3315,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
-      class="group relative z-[130] -mx-1 w-2 flex-none basis-2 cursor-col-resize touch-none border-none bg-transparent p-0 outline-none max-md:hidden"
+      class={cn('group relative z-[130] -mx-1 w-2 flex-none basis-2 cursor-col-resize touch-none border-none bg-transparent p-0 outline-none max-md:hidden', isSidebarCollapsed && 'hidden')}
       role="separator"
       aria-label={t('actions.resize_sidebar')}
       aria-orientation="vertical"
