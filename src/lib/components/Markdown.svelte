@@ -1,3 +1,8 @@
+<script module lang="ts">
+  let nextMermaidRenderId = 0;
+  let mermaidRenderChain: Promise<unknown> = Promise.resolve();
+</script>
+
 <script lang="ts">
   import { mount, unmount, tick } from 'svelte';
   import { Marked } from 'marked';
@@ -6,8 +11,9 @@
   import dos from 'highlight.js/lib/languages/dos';
   import DOMPurify from 'dompurify';
   import CodeCopyButton from './CodeCopyButton.svelte';
+  import { cn } from '../utils';
 
-  let { content = "" } = $props<{ content: string }>();
+  let { content = "", class: className = "" } = $props<{ content: string; class?: string }>();
 
   type MermaidModule = typeof import('mermaid');
 
@@ -15,21 +21,67 @@
   let container: HTMLDivElement | undefined;
   let mermaidApi: MermaidModule['default'] | null = null;
   let renderToken = 0;
-  let openedMermaidImageUrl = $state<string | null>(null);
+  let openedMermaidSvg = $state<string | null>(null);
   let mermaidImageZoom = $state(1);
   let mermaidImageViewport = $state<HTMLDivElement | undefined>(undefined);
-  let mermaidModalImage = $state<HTMLImageElement | undefined>(undefined);
+  let mermaidImageDragging = $state(false);
+  let mermaidDragPointerId: number | null = null;
+  let mermaidDragStartX = 0;
+  let mermaidDragStartY = 0;
+  let mermaidDragStartScrollLeft = 0;
+  let mermaidDragStartScrollTop = 0;
 
   function fitMermaidImage() {
-    if (!mermaidImageViewport || !mermaidModalImage?.naturalWidth || !mermaidModalImage.naturalHeight) {
+    const viewport = mermaidImageViewport;
+    const svg = viewport?.querySelector<SVGSVGElement>('svg');
+    const viewBox = svg?.viewBox?.baseVal;
+    if (!viewport || !viewBox?.width || !viewBox.height) {
       mermaidImageZoom = 1;
       return;
     }
 
-    const width = mermaidImageViewport.clientWidth;
-    const heightAtFullWidth = width * mermaidModalImage.naturalHeight / mermaidModalImage.naturalWidth;
-    const heightRatio = heightAtFullWidth > 0 ? mermaidImageViewport.clientHeight / heightAtFullWidth : 1;
+    const heightAtFullWidth = viewport.clientWidth * viewBox.height / viewBox.width;
+    const heightRatio = heightAtFullWidth > 0 ? viewport.clientHeight / heightAtFullWidth : 1;
     mermaidImageZoom = Math.max(0.5, Math.min(1, heightRatio || 1));
+  }
+
+  function handleMermaidPointerDown(event: PointerEvent) {
+    if (event.button !== 0 || !mermaidImageViewport) {
+      return;
+    }
+    mermaidImageDragging = true;
+    mermaidDragPointerId = event.pointerId;
+    mermaidDragStartX = event.clientX;
+    mermaidDragStartY = event.clientY;
+    mermaidDragStartScrollLeft = mermaidImageViewport.scrollLeft;
+    mermaidDragStartScrollTop = mermaidImageViewport.scrollTop;
+    try {
+      (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+    } catch {
+      // ignore
+    }
+    event.preventDefault();
+  }
+
+  function handleMermaidPointerMove(event: PointerEvent) {
+    if (!mermaidImageDragging || !mermaidImageViewport || event.pointerId !== mermaidDragPointerId) {
+      return;
+    }
+    mermaidImageViewport.scrollLeft = mermaidDragStartScrollLeft - (event.clientX - mermaidDragStartX);
+    mermaidImageViewport.scrollTop = mermaidDragStartScrollTop - (event.clientY - mermaidDragStartY);
+  }
+
+  function handleMermaidPointerEnd(event: PointerEvent) {
+    if (event.pointerId !== mermaidDragPointerId) {
+      return;
+    }
+    mermaidImageDragging = false;
+    mermaidDragPointerId = null;
+    try {
+      (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
+    } catch {
+      // ignore
+    }
   }
 
   async function handleMermaidImageWheel(event: WheelEvent) {
@@ -49,7 +101,7 @@
     const contentX = viewport.scrollLeft + pointerX;
     const contentY = viewport.scrollTop + pointerY;
     const previousZoom = mermaidImageZoom;
-    const nextZoom = Math.min(3, Math.max(0.5, previousZoom * Math.exp(-event.deltaY * 0.01)));
+    const nextZoom = Math.min(3, Math.max(0.1, previousZoom * Math.exp(-event.deltaY * 0.01)));
     if (nextZoom === previousZoom) {
       return;
     }
@@ -173,26 +225,27 @@
     }
 
     const currentToken = ++renderToken;
-    const mermaid = await ensureMermaid();
+    await ensureMermaid();
     if (currentToken !== renderToken) {
       return;
     }
 
-    for (const [index, node] of diagrams.entries()) {
+    for (const node of diagrams) {
       const encoded = node.dataset.mermaid;
       if (!encoded) {
         continue;
       }
 
       const source = decodeURIComponent(encoded);
-      const renderId = `mermaid-${Date.now()}-${currentToken}-${index}`;
+      const renderId = `mermaid-${Date.now()}-${++nextMermaidRenderId}`;
 
       try {
-        const { svg, bindFunctions } = await mermaid.render(renderId, source);
+        const renderTask = mermaidRenderChain.then(() => mermaidApi!.render(renderId, source));
+        mermaidRenderChain = renderTask.then(() => undefined, () => undefined);
+        const { svg, bindFunctions } = await renderTask;
         if (currentToken !== renderToken) {
           return;
         }
-        const imageUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
         node.innerHTML = svg;
         bindFunctions?.(node);
 
@@ -212,7 +265,7 @@
           event.preventDefault();
           event.stopPropagation();
           mermaidImageZoom = 1;
-          openedMermaidImageUrl = imageUrl;
+          openedMermaidSvg = diagram.outerHTML;
         };
         diagram.addEventListener('click', openImage);
         diagram.addEventListener('keydown', (event) => {
@@ -263,207 +316,68 @@
     return () => {
       cancelled = true;
       renderToken++;
-      openedMermaidImageUrl = null;
+      openedMermaidSvg = null;
       for (const button of copyButtons) void unmount(button);
     };
+  });
+
+  $effect(() => {
+    if (!openedMermaidSvg) return;
+    void tick().then(fitMermaidImage);
   });
 </script>
 
 <svelte:window onkeydown={(event) => {
-  if (!openedMermaidImageUrl) return;
+  if (!openedMermaidSvg) return;
   event.stopPropagation();
   if (event.key === 'Escape') {
     event.preventDefault();
-    openedMermaidImageUrl = null;
+    openedMermaidSvg = null;
   }
 }} />
 
-<div class="message-content" bind:this={container}>
+<div class={cn("message-content", className)} bind:this={container}>
   {@html htmlContent}
 </div>
 
-{#if openedMermaidImageUrl}
+{#if openedMermaidSvg}
   <div
-    class="mermaid-image-modal"
+    class="mermaid-image-modal fixed inset-0 z-[3000] flex items-center justify-center p-6 bg-black/72"
     role="presentation"
     onclick={(event) => {
       event.stopPropagation();
-      if (event.target === event.currentTarget) openedMermaidImageUrl = null;
+      if (event.target === event.currentTarget) openedMermaidSvg = null;
     }}
   >
-    <div class="mermaid-image-modal-dialog" role="dialog" aria-modal="true" aria-label="Mermaid diagram">
+    <div
+      class="relative max-h-[92vh] max-w-[min(96vw,1400px)] overflow-auto rounded-lg border border-border bg-background p-4 shadow-[0_20px_60px_color-mix(in_srgb,#000_38%,transparent)]"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Mermaid diagram"
+    >
       <button
-        class="mermaid-image-modal-close"
+        class="absolute top-2 right-2 z-[1] size-[30px] cursor-pointer rounded-full border border-border bg-card p-0 text-3xl leading-none text-foreground"
         type="button"
         aria-label="Close Mermaid diagram"
-        onclick={() => openedMermaidImageUrl = null}
+        onclick={() => openedMermaidSvg = null}
       >
         ×
       </button>
       <div
-        class="mermaid-image-modal-viewport"
+        class="mermaid-image-modal-viewport flex h-[min(78vh,820px)] w-[min(90vw,1400px)] cursor-grab select-none items-start overflow-auto overscroll-contain bg-background active:cursor-grabbing"
+        role="application"
+        aria-label="Mermaid diagram viewport"
         bind:this={mermaidImageViewport}
         onwheel={handleMermaidImageWheel}
+        onpointerdown={handleMermaidPointerDown}
+        onpointermove={handleMermaidPointerMove}
+        onpointerup={handleMermaidPointerEnd}
+        onpointercancel={handleMermaidPointerEnd}
       >
-        <img
-          bind:this={mermaidModalImage}
-          class="mermaid-image-modal-content"
-          src={openedMermaidImageUrl}
-          alt="Mermaid diagram enlarged"
-          style={`width: ${mermaidImageZoom * 100}%`}
-          onload={fitMermaidImage}
-        />
+        <div class="mermaid-image-modal-stage mx-auto flex-none" style={`width: ${mermaidImageZoom * 100}%`}>
+          {@html openedMermaidSvg}
+        </div>
       </div>
     </div>
   </div>
 {/if}
-
-<style>
-  .message-content {
-    line-height: 1.6;
-    color: var(--text-primary);
-  }
-
-  .message-content :global(.markdown-table-wrapper) {
-    max-width: 100%;
-    margin: 16px 0;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    border: 1px solid var(--border-color);
-    border-radius: 10px;
-  }
-
-  .message-content :global(.markdown-table-wrapper table) {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: inherit;
-    line-height: 1.6;
-  }
-
-  .message-content :global(.markdown-table-wrapper th),
-  .message-content :global(.markdown-table-wrapper td) {
-    min-width: 112px;
-    padding: 10px 14px;
-    vertical-align: top;
-    overflow-wrap: anywhere;
-  }
-
-  .message-content :global(.markdown-table-wrapper th) {
-    background: var(--bg-secondary);
-    font-weight: 600;
-  }
-
-  .message-content :global(.markdown-table-wrapper th:not([align])) {
-    text-align: left;
-  }
-
-  .message-content :global(.markdown-table-wrapper tbody tr) {
-    border-top: 1px solid var(--border-color);
-  }
-
-  .message-content :global(.markdown-table-wrapper :is(th, td) > :last-child) {
-    margin-bottom: 0;
-  }
-
-  .message-content :global(pre code) {
-    color: #e6edf3 !important;
-  }
-
-  .message-content :global(.mermaid-block-wrapper) {
-    margin: 8px 0;
-    border: 1px solid var(--border-color);
-    border-radius: 12px;
-    overflow: hidden;
-    background: color-mix(in srgb, var(--bg-secondary) 85%, transparent);
-  }
-
-  .message-content :global(.mermaid-diagram) {
-    padding: 12px;
-    overflow-x: auto;
-    background: var(--bg-primary);
-  }
-
-  .mermaid-image-modal {
-    position: fixed;
-    inset: 0;
-    z-index: 3000;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-    background: color-mix(in srgb, #000 72%, transparent);
-  }
-
-  .mermaid-image-modal-dialog {
-    position: relative;
-    max-width: min(96vw, 1400px);
-    max-height: 92vh;
-    overflow: auto;
-    padding: 16px;
-    border: 1px solid var(--border-color);
-    border-radius: 12px;
-    background: var(--bg-primary);
-    box-shadow: 0 20px 60px color-mix(in srgb, #000 38%, transparent);
-  }
-
-  .mermaid-image-modal-viewport {
-    width: min(90vw, 1400px);
-    height: min(78vh, 820px);
-    overflow: auto;
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    background: var(--bg-primary);
-    overscroll-behavior: contain;
-    cursor: grab;
-  }
-
-  .mermaid-image-modal-viewport:active {
-    cursor: grabbing;
-  }
-
-  .mermaid-image-modal-content {
-    display: block;
-    flex: 0 0 auto;
-    max-width: none;
-    height: auto;
-    background: var(--bg-primary);
-  }
-
-  .mermaid-image-modal-close {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    z-index: 1;
-    width: 30px;
-    height: 30px;
-    padding: 0;
-    border: 1px solid var(--border-color);
-    border-radius: 999px;
-    background: var(--bg-secondary);
-    color: var(--text-primary);
-    font-size: 20px;
-    line-height: 1;
-    cursor: pointer;
-  }
-
-  .message-content :global(.mermaid-image) {
-    display: block;
-    max-width: 100%;
-    height: auto;
-    margin: 0 auto;
-  }
-
-  .message-content :global(.mermaid-error) {
-    padding: 10px 12px 0;
-    color: var(--accent-red);
-    font-size: 12px;
-    font-weight: 600;
-  }
-
-  .message-content :global(.mermaid-fallback) {
-    margin: 0;
-    padding: 12px;
-    overflow-x: auto;
-  }
-</style>

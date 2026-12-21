@@ -1,6 +1,6 @@
 
 import { mount } from 'svelte'
-import 'highlight.js/styles/github-dark.min.css'
+import './app.css'
 import App from './App.svelte'
 
 const root = document.documentElement

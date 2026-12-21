@@ -12,6 +12,7 @@
     type TranslationKey,
     type TranslationParams,
   } from './lib/i18n';
+  import { cn } from './lib/utils';
   import {
     ArrowLeft, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert,
     Clock, Copy, Database, Folder, FolderOpen, FolderSearch, Inbox, Info, ListFilter,
@@ -1806,20 +1807,42 @@
   }
 
 
+  type MessageBlockVariant = 'instruction' | 'tool-group' | 'tool-call' | 'tool-result' | 'assistant' | 'developer' | 'user';
+
+  function getMessageBlockVariant(block: MessageBlock): MessageBlockVariant {
+      if (isInstructionContextBlock(block)) return 'instruction';
+      if (block.kind === 'tool_group') return 'tool-group';
+      if (block.kind === 'function_call' || block.kind === 'tool_use') return 'tool-call';
+      if (block.kind === 'function_call_output' || block.kind === 'tool_result') return 'tool-result';
+      const role = block.role.toLowerCase();
+      if (role === 'assistant') return 'assistant';
+      if (role === 'developer') return 'developer';
+      if (role === 'human' || role === 'user') return 'user';
+      return 'tool-result';
+  }
+
+  const MESSAGE_BUBBLE_CLASS: Record<MessageBlockVariant, string> = {
+      instruction: 'mr-auto w-full rounded-md border border-accent-yellow/20 bg-accent-yellow/6',
+      'tool-group': 'mr-auto w-full rounded-md border border-border bg-card',
+      'tool-call': 'mr-auto w-full rounded-md border border-accent-blue/20 bg-accent-blue/6',
+      'tool-result': 'mr-auto w-full rounded-md border border-accent-green/20 bg-accent-green/6',
+      assistant: 'mr-auto w-full rounded-none border-0 bg-transparent px-0.5 pb-2',
+      developer: 'mr-auto w-full rounded-md border border-accent-yellow/20 bg-accent-yellow/6',
+      user: 'ml-auto max-w-[82%] rounded-xl border border-transparent bg-user-bg px-4 py-3',
+  };
+
   function getMessageBlockClass(block: MessageBlock): string {
-      let base: string;
-      if (isInstructionContextBlock(block)) base = 'instruction-message';
-      else if (block.kind === 'tool_group') base = 'tool-group-message';
-      else if (block.kind === 'function_call' || block.kind === 'tool_use') base = 'tool-call-message';
-      else if (block.kind === 'function_call_output' || block.kind === 'tool_result') base = 'tool-result-message';
-      else {
-          const role = block.role.toLowerCase();
-          if (role === 'assistant') base = 'assistant-message';
-          else if (role === 'developer') base = 'developer-message';
-          else if (role === 'human' || role === 'user') base = 'user-message';
-          else base = 'tool-result-message';
-      }
-      return block.isError ? `${base} tool-error-message` : base;
+      const bubble = MESSAGE_BUBBLE_CLASS[getMessageBlockVariant(block)];
+      return block.isError ? `${bubble} border-accent-red/28 bg-accent-red/7` : bubble;
+  }
+
+  function isAssistantMessageBlock(block: MessageBlock): boolean {
+      return getMessageBlockVariant(block) === 'assistant';
+  }
+
+  function isCompactMessageBlock(block: MessageBlock): boolean {
+      const variant = getMessageBlockVariant(block);
+      return variant === 'tool-call' || variant === 'tool-result';
   }
 
   function isInstructionContextBlock(block: MessageBlock): boolean {
@@ -3091,122 +3114,119 @@
 </script>
 
 {#if isWebMode && !authInitialized && showAuthCheckingCard}
-<div class="auth-shell">
-  <div class="auth-card auth-card-loading">
-    <div class="auth-badge">ACLIV Web</div>
-    <h1>{t('auth.checking_status_title')}</h1>
-    <p>{t('auth.checking_status_body')}</p>
+<div class="relative flex min-h-screen items-center justify-center bg-background p-6">
+  <div class="flex w-full max-w-[420px] flex-col gap-4 rounded-xl border border-border bg-card p-6 text-center shadow-lg">
+    <div class="inline-flex min-h-6 items-center self-start rounded-full border border-accent-blue/24 bg-accent-blue/12 px-2 text-xs font-bold uppercase tracking-[0.04em] text-accent-blue">ACLIV Web</div>
+    <h1 class="text-4xl">{t('auth.checking_status_title')}</h1>
+    <p class="leading-[1.6] text-secondary-foreground">{t('auth.checking_status_body')}</p>
   </div>
 </div>
 {:else if isWebMode && !authInitialized}
-<div class="auth-shell auth-shell-quiet" aria-hidden="true"></div>
+<div class="relative min-h-screen bg-background" aria-hidden="true"></div>
 {:else if isWebMode && !isAuthenticated}
-<div class="auth-shell">
-  <button class="action-btn auth-theme-toggle" onclick={toggleTheme} type="button" title={t('common.theme.toggle')}>
+<div class="relative flex min-h-screen items-center justify-center bg-background p-6">
+  <button class="absolute top-6 right-6 flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-border bg-transparent text-secondary-foreground transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground" onclick={toggleTheme} type="button" title={t('common.theme.toggle')}>
       {#if theme === 'light'}
         <Moon size={18} />
       {:else}
         <Sun size={18} />
       {/if}
   </button>
-  <div class="auth-card">
-    <div class="auth-badge">ACLIV Web</div>
-    <h1>{t('auth.login_title')}</h1>
-    <form class="auth-form" onsubmit={(event) => { event.preventDefault(); void handleLoginSubmit(); }}>
-      <label class="auth-field">
+  <div class="flex w-full max-w-[420px] flex-col gap-4 rounded-xl border border-border bg-card p-6 shadow-lg">
+    <div class="inline-flex min-h-6 items-center self-start rounded-full border border-accent-blue/24 bg-accent-blue/12 px-2 text-xs font-bold uppercase tracking-[0.04em] text-accent-blue">ACLIV Web</div>
+    <h1 class="text-4xl">{t('auth.login_title')}</h1>
+    <form class="flex flex-col gap-3" onsubmit={(event) => { event.preventDefault(); void handleLoginSubmit(); }}>
+      <label class="flex flex-col gap-2 text-base text-secondary-foreground">
         <span>{t('auth.username')}</span>
-        <input bind:value={loginUsername} type="text" autocomplete="username" placeholder="admin" />
+        <input class="min-h-[42px] w-full rounded-sm border border-border bg-background px-3 text-foreground outline-none focus:border-accent-blue focus:ring-[3px] focus:ring-accent-blue/16" bind:value={loginUsername} type="text" autocomplete="username" placeholder="admin" />
       </label>
-      <label class="auth-field">
+      <label class="flex flex-col gap-2 text-base text-secondary-foreground">
         <span>{t('auth.password')}</span>
-        <input bind:value={loginPassword} type="password" autocomplete="current-password" placeholder={t('auth.password_placeholder')} />
+        <input class="min-h-[42px] w-full rounded-sm border border-border bg-background px-3 text-foreground outline-none focus:border-accent-blue focus:ring-[3px] focus:ring-accent-blue/16" bind:value={loginPassword} type="password" autocomplete="current-password" placeholder={t('auth.password_placeholder')} />
       </label>
       {#if loginError}
-        <div class="auth-error">{resolveMessage(loginError)}</div>
+        <div class="rounded-md border border-accent-red/28 bg-accent-red/12 px-3 py-2 text-base text-accent-red">{resolveMessage(loginError)}</div>
       {/if}
-      <button class="auth-submit" type="submit" disabled={isLoggingIn}>
+      <button class="min-h-[42px] w-full cursor-pointer rounded-sm border border-primary bg-primary font-semibold text-white transition-colors duration-150 enabled:hover:bg-[color-mix(in_srgb,var(--primary)_88%,white)] disabled:cursor-wait disabled:opacity-60" type="submit" disabled={isLoggingIn}>
         {isLoggingIn ? t('auth.submitting') : t('auth.submit')}
       </button>
     </form>
   </div>
 </div>
 {:else}
-<div class="app-container" style={`--sidebar-current-width: ${sidebarWidth}px`}>
+<div class="relative flex h-screen overflow-hidden" style={`--sidebar-current-width: ${sidebarWidth}px`}>
   <div
-      class="window-drag-region"
+      class="window-drag-region hidden"
       data-tauri-drag-region
       aria-hidden="true"
   ></div>
-  <aside class="sidebar" style={`width: ${sidebarWidth}px`}>
-    <div class="sidebar-content" id="projectsList">
-        <div class="projects-list">
+  <aside class="sidebar chrome-scope flex w-[var(--sidebar-width)] max-w-[420px] min-w-[220px] flex-none flex-col overflow-visible border-r border-divider bg-sidebar max-md:fixed max-md:inset-y-0 max-md:-left-full max-md:z-[100] max-md:transition-[left] max-md:duration-300" style={`width: ${sidebarWidth}px`}>
+    <div class="sidebar-content min-h-0 flex-1 overflow-y-auto p-0" id="projectsList">
+        <div class="flex flex-col gap-1 p-2">
             {#each projects as project}
-                <button class="project-item" 
-                     class:active={currentProject === project.name}
+                <button class={cn('flex min-h-[42px] w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-transparent bg-transparent px-2 text-left transition-colors duration-150 hover:bg-hover', currentProject === project.name && 'border-border bg-hover')}
                      data-project={project.name}
                      title={compactProjectPaths ? project.name : undefined}
                      onclick={() => selectProject(project.name)}
                      type="button">
-                    <span class="project-item-main">
-                        <span class="project-item-icon" aria-hidden="true">
+                    <span class="flex min-w-0 flex-1 items-center gap-2">
+                        <span class="inline-flex shrink-0 items-center justify-center text-secondary-foreground" aria-hidden="true">
                             <Folder size={15} />
                         </span>
-                        <span class="project-name">{getProjectListLabel(project.name)}</span>
+                        <span class="truncate font-medium text-foreground">{getProjectListLabel(project.name)}</span>
                     </span>
-                    <span class="project-count">{project.conversation_count}</span>
+                    <span class="min-w-[22px] shrink-0 text-center text-xs text-muted-foreground">{project.conversation_count}</span>
                 </button>
             {/each}
         </div>
     </div>
 
-    <div class="sidebar-header">
-      <div class="source-selector provider-menu">
-        <div class="source-dropdown provider-menu-popover" class:show={isSourceDropdownOpen} role="menu" aria-label={t('common.provider')}>
-            <div class="provider-menu-header">
-                <span class="provider-avatar provider-avatar-large" aria-hidden="true"><img src={providerIconSrc(currentSource)} alt="" /></span>
-                <span class="provider-menu-heading">
-                    <strong>{sourceLabel}</strong>
-                    <small>{t('common.provider')}</small>
+    <div class="relative z-[1500] mt-auto shrink-0 bg-sidebar p-2">
+      <div class="provider-menu relative m-0">
+        <div class={cn('absolute bottom-[calc(100%+8px)] left-0 top-auto z-[100] max-h-[min(520px,calc(100dvh-112px))] w-[264px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-2xl border border-border bg-background p-3 shadow-lg', isSourceDropdownOpen ? 'flex' : 'hidden')} role="menu" aria-label={t('common.provider')}>
+            <div class="flex shrink-0 items-center gap-3 pb-3">
+                <span class="inline-flex size-8 shrink-0 items-center justify-center" aria-hidden="true"><img class="block size-full object-contain" src={providerIconSrc(currentSource)} alt="" /></span>
+                <span class="flex min-w-0 flex-1 flex-col items-start">
+                    <strong class="max-w-full truncate text-base leading-[1.4] font-semibold text-foreground">{sourceLabel}</strong>
+                    <small class="max-w-full truncate text-xs leading-[1.4] font-normal text-muted-foreground">{t('common.provider')}</small>
                 </span>
             </div>
 
-            <div class="provider-menu-stats" aria-label={t('common.provider')}>
-                <span class="provider-menu-stat">
-                    <strong>{stats.projects_count}</strong>
-                    <small>{t('index.projects')}</small>
+            <div class="grid shrink-0 grid-cols-3 gap-2" aria-label={t('common.provider')}>
+                <span class="flex min-w-0 flex-col items-center gap-0.5 rounded-sm bg-muted px-1 py-2">
+                    <strong class="text-base leading-[1.2] text-foreground">{stats.projects_count}</strong>
+                    <small class="text-xs leading-[1.2] text-muted-foreground">{t('index.projects')}</small>
                 </span>
-                <span class="provider-menu-stat">
-                    <strong>{stats.conversations_count}</strong>
-                    <small>{t('index.sessions')}</small>
+                <span class="flex min-w-0 flex-col items-center gap-0.5 rounded-sm bg-muted px-1 py-2">
+                    <strong class="text-base leading-[1.2] text-foreground">{stats.conversations_count}</strong>
+                    <small class="text-xs leading-[1.2] text-muted-foreground">{t('index.sessions')}</small>
                 </span>
-                <span class="provider-menu-stat">
-                    <strong>{stats.messages_count}</strong>
-                    <small>{t('index.messages')}</small>
+                <span class="flex min-w-0 flex-col items-center gap-0.5 rounded-sm bg-muted px-1 py-2">
+                    <strong class="text-base leading-[1.2] text-foreground">{stats.messages_count}</strong>
+                    <small class="text-xs leading-[1.2] text-muted-foreground">{t('index.messages')}</small>
                 </span>
             </div>
 
-            <div class="provider-menu-label">{t('common.provider')}</div>
-            <div class="provider-menu-options">
+            <div class="shrink-0 px-2 pb-2 pt-3 text-xs font-medium text-muted-foreground">{t('common.provider')}</div>
+            <div class="flex min-h-0 flex-[0_1_auto] flex-col gap-0.5 overflow-y-auto overscroll-contain">
                 {#each primarySourceOptions() as src}
                     <button
-                        class="source-item provider-option"
-                        class:selected={currentSource === src}
+                        class={cn('flex min-h-9 w-full shrink-0 cursor-pointer items-center gap-2 truncate rounded-sm border-none px-2 py-1 text-left text-base transition-colors duration-150', currentSource === src ? 'bg-selection text-foreground' : 'bg-transparent text-foreground hover:bg-hover')}
                         onclick={() => selectSource(src)}
                         type="button"
                         role="menuitemradio"
                         aria-checked={currentSource === src}
                     >
-                        <span class="provider-option-avatar" aria-hidden="true"><img src={providerIconSrc(src)} alt="" /></span>
-                        <span class="provider-option-copy">{providerDisplayName(src)}</span>
+                        <span class="inline-flex size-5 shrink-0 items-center justify-center" aria-hidden="true"><img class="block size-full object-contain" src={providerIconSrc(src)} alt="" /></span>
+                        <span class="min-w-0 flex-1 truncate">{providerDisplayName(src)}</span>
                         {#if currentSource === src}
-                            <span class="provider-option-check" aria-hidden="true"><Check size={14} /></span>
+                            <span class="inline-flex shrink-0 text-secondary-foreground" aria-hidden="true"><Check size={14} /></span>
                         {/if}
                     </button>
                 {/each}
                 {#if otherSourceOptions().length > 0}
                     <button
-                        class="provider-other-toggle"
-                        class:expanded={isOtherSourceOptionsExpanded}
+                        class="flex min-h-[34px] w-full cursor-pointer items-center justify-between gap-2 rounded-sm border-0 bg-transparent px-2 text-xs font-semibold text-muted-foreground hover:bg-hover hover:text-secondary-foreground"
                         type="button"
                         aria-expanded={isOtherSourceOptionsExpanded}
                         onclick={(event) => {
@@ -3215,29 +3235,29 @@
                         }}
                     >
                         <span>{t('common.other_count', { count: otherSourceOptions().length })}</span>
-                        <span class="dropdown-arrow" aria-hidden="true"><ChevronDown size={16} /></span>
+                        <span class={cn('shrink-0 transition-transform duration-200', isOtherSourceOptionsExpanded && 'rotate-180')} aria-hidden="true"><ChevronDown size={16} /></span>
                     </button>
                     {#if isOtherSourceOptionsExpanded}
-                        <div class="provider-other-options">
+                        <div class="flex flex-col gap-1 border-t border-divider pt-1">
                             {#each otherSourceOptions() as src}
                                 <button
-                                    class="source-item provider-option"
+                                    class="flex min-h-9 w-full shrink-0 cursor-pointer items-center gap-2 truncate rounded-sm border-none bg-transparent px-2 py-1 text-left text-base text-foreground transition-colors duration-150 hover:bg-hover"
                                     onclick={() => selectSource(src)}
                                     type="button"
                                     role="menuitemradio"
                                     aria-checked="false"
                                 >
-                                    <span class="provider-option-avatar" aria-hidden="true"><img src={providerIconSrc(src)} alt="" /></span>
-                                    <span class="provider-option-copy">{providerDisplayName(src)}</span>
+                                    <span class="inline-flex size-5 shrink-0 items-center justify-center" aria-hidden="true"><img class="block size-full object-contain" src={providerIconSrc(src)} alt="" /></span>
+                                    <span class="min-w-0 flex-1 truncate">{providerDisplayName(src)}</span>
                                 </button>
                             {/each}
                         </div>
                     {/if}
                 {/if}
             </div>
-            <div class="provider-menu-tools">
+            <div class="mt-2 grid shrink-0 grid-cols-2 gap-2 border-t border-divider pt-2">
                 <button
-                    class="provider-menu-tool"
+                    class="relative flex min-h-8 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-sm border-0 bg-muted px-2 text-sm text-secondary-foreground hover:bg-hover hover:text-foreground"
                     onclick={() => {
                         closeSourceDropdown();
                         void openIndexModal();
@@ -3245,36 +3265,35 @@
                     type="button"
                     role="menuitem"
                 >
-                    <span class="icon-inline" aria-hidden="true"><Settings size={16} /></span>
-                    <span>{t('index.title')}</span>
+                    <span class="inline-flex shrink-0 items-center justify-center leading-none [&_svg]:size-4" aria-hidden="true"><Settings size={16} /></span>
+                    <span class="min-w-0 truncate">{t('index.title')}</span>
                 </button>
-                <button class="provider-menu-tool" onclick={toggleTheme} type="button" role="menuitem">
-                    <span class="icon-inline" aria-hidden="true">
+                <button class="relative flex min-h-8 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-sm border-0 bg-muted px-2 text-sm text-secondary-foreground hover:bg-hover hover:text-foreground" onclick={toggleTheme} type="button" role="menuitem">
+                    <span class="inline-flex shrink-0 items-center justify-center leading-none [&_svg]:size-4" aria-hidden="true">
                         {#if theme === 'light'}
                             <Moon size={18} />
                         {:else}
                             <Sun size={18} />
                         {/if}
                     </span>
-                    <span>{t('common.theme.toggle')}</span>
+                    <span class="min-w-0 truncate">{t('common.theme.toggle')}</span>
                 </button>
             </div>
         </div>
 
         <button
-            class="source-toggle provider-menu-trigger"
-            class:active={isSourceDropdownOpen}
+            class={cn('flex min-h-[52px] w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-transparent bg-transparent px-2 py-1 text-left transition-colors duration-150 hover:bg-hover hover:border-transparent hover:shadow-none', isSourceDropdownOpen && 'bg-hover')}
             aria-expanded={isSourceDropdownOpen}
             aria-haspopup="menu"
             onclick={toggleSourceDropdown}
             type="button"
         >
-            <span class="provider-avatar" aria-hidden="true"><img src={providerIconSrc(currentSource)} alt="" /></span>
-            <span class="provider-trigger-copy">
-                <strong>{sourceLabel}</strong>
-                <small>{t('common.count.sessions', { count: stats.conversations_count })} · {t('common.count.messages', { count: stats.messages_count })}</small>
+            <span class="inline-flex size-7 shrink-0 items-center justify-center" aria-hidden="true"><img class="block size-full object-contain" src={providerIconSrc(currentSource)} alt="" /></span>
+            <span class="flex min-w-0 flex-1 flex-col items-start">
+                <strong class="max-w-full truncate text-base leading-[1.4] font-semibold text-foreground">{sourceLabel}</strong>
+                <small class="max-w-full truncate text-xs leading-[1.4] font-normal text-muted-foreground">{t('common.count.sessions', { count: stats.conversations_count })} · {t('common.count.messages', { count: stats.messages_count })}</small>
             </span>
-            <span class="dropdown-arrow"><ChevronDown size={16} /></span>
+            <span class={cn('shrink-0 transition-transform duration-200', isSourceDropdownOpen && 'rotate-180')}><ChevronDown size={16} /></span>
         </button>
       </div>
     </div>
@@ -3283,8 +3302,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
-      class="sidebar-resizer"
-      class:active={isSidebarResizing}
+      class="group relative z-[130] -mx-1 w-2 flex-none basis-2 cursor-col-resize touch-none border-none bg-transparent p-0 outline-none max-md:hidden"
       role="separator"
       aria-label={t('actions.resize_sidebar')}
       aria-orientation="vertical"
@@ -3298,29 +3316,31 @@
       onpointercancel={finishSidebarResize}
       onlostpointercapture={finishSidebarResize}
       onkeydown={handleSidebarResizeKeydown}
-  ></div>
+  >
+      <span class={cn('absolute inset-y-0 left-[3px] w-0.5 bg-transparent transition-colors duration-150 group-hover:bg-accent-blue/55 group-focus-visible:bg-accent-blue/55', isSidebarResizing && 'bg-accent-blue/55')} aria-hidden="true"></span>
+  </div>
 
-  <main class="main-content">
-     <div class="view" class:active={currentView === 'list'} id="listView">
-         <div class="conversations-list" id="conversationsList">
+  <main class="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+     <div class={cn('h-full flex-col overflow-hidden', currentView === 'list' ? 'flex' : 'hidden')} id="listView">
+         <div class="flex-1 overflow-y-auto px-3 pb-3 pt-2" id="conversationsList">
             {#if conversations.length === 0}
-               <div class="empty-state">
-                   <Inbox size={48} />
-                   <h3>{t('detail.no_conversations')}</h3>
+               <div class="flex h-full flex-col items-center justify-center p-6 text-center text-muted-foreground">
+                   <Inbox size={48} class="mb-4 size-16 opacity-50" />
+                   <h3 class="mb-2 text-2xl">{t('detail.no_conversations')}</h3>
                </div>
             {:else}
                 {#each conversations as conv, index}
-                    <button class="conversation-item" class:preview-hover={previewFirstConversationHover && index === 0} onclick={() => selectConversation(conv.session_id, conv.source_type)} type="button">
-                        <div class="conversation-title">
+                    <button class={cn('mb-1 block w-full cursor-pointer rounded-md border border-transparent bg-transparent px-4 py-3 text-left text-inherit transition-colors duration-150 hover:border-border hover:bg-card', previewFirstConversationHover && index === 0 && 'border-border bg-card')} onclick={() => selectConversation(conv.session_id, conv.source_type)} type="button">
+                        <div class="mb-2 line-clamp-2 font-medium text-foreground">
                             <span>{conv.title}</span>
                             {#if showSessionIds}
-                                <span class="conversation-session-id">{formatConversationSessionId(conv.display_id)}</span>
+                                <span class="font-normal text-muted-foreground">{formatConversationSessionId(conv.display_id)}</span>
                             {/if}
                         </div>
-                        <div class="conversation-meta">
-                            {#if conv.summary}<span class="meta-item">{conv.summary}</span>{/if}
-                            <span class="meta-item"><MessageSquare size={12} /> {t('common.count.messages', { count: conv.message_count })}</span>
-                            <span class="meta-item"><Clock size={12} /> {conv.date}</span>
+                        <div class="flex flex-1 flex-wrap items-center gap-3 overflow-hidden text-base text-secondary-foreground">
+                            {#if conv.summary}<span class="inline-flex max-w-full items-center gap-1 whitespace-nowrap last:text-muted-foreground">{conv.summary}</span>{/if}
+                            <span class="inline-flex max-w-full items-center gap-1 whitespace-nowrap last:text-muted-foreground"><MessageSquare size={12} /> {t('common.count.messages', { count: conv.message_count })}</span>
+                            <span class="inline-flex max-w-full items-center gap-1 whitespace-nowrap last:text-muted-foreground"><Clock size={12} /> {conv.date}</span>
                         </div>
                     </button>
                {/each}
@@ -3328,17 +3348,16 @@
          </div>
      </div>
 
-     <div class="view" class:active={currentView === 'detail'} id="detailView">
-     <div class="view-header">
-            <button class="action-btn back-btn" id="backBtn" onclick={() => goToConversationList()} type="button" aria-label={t('actions.back')} title={t('actions.back')}>
+     <div class={cn('h-full flex-col overflow-hidden', currentView === 'detail' ? 'flex' : 'hidden')} id="detailView">
+     <div class="sticky top-0 z-[5] flex h-11 min-h-11 shrink-0 items-center gap-2 border-b border-foreground/5 bg-background px-3 py-2 max-sm:px-2">
+            <button class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:bg-foreground/4 enabled:hover:text-foreground" id="backBtn" onclick={() => goToConversationList()} type="button" aria-label={t('actions.back')} title={t('actions.back')}>
                 <ArrowLeft size={16} />
             </button>
-              <h2 title={selectedSession ? sessionTitle(selectedSession) : currentConversation?.title || t('common.conversation')}>{selectedSession ? sessionTitle(selectedSession) : currentConversation?.title || t('common.conversation')}</h2>
+              <h2 class="min-w-0 flex-1 truncate text-lg font-medium text-foreground" title={selectedSession ? sessionTitle(selectedSession) : currentConversation?.title || t('common.conversation')}>{selectedSession ? sessionTitle(selectedSession) : currentConversation?.title || t('common.conversation')}</h2>
              {#if currentConversation}
-                 <div class="view-header-actions">
+                 <div class="ml-auto flex shrink-0 items-center gap-2">
                      <button
-                        class="action-btn process-toggle-btn"
-                        class:active={showProcessDetails}
+                        class={cn('flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:bg-foreground/4 enabled:hover:text-foreground', showProcessDetails && 'bg-foreground/7 text-foreground')}
                         onclick={toggleProcessDetails}
                         type="button"
                         aria-pressed={showProcessDetails}
@@ -3348,32 +3367,32 @@
                         <ListFilter size={16} />
                      </button>
                      <button
-                         class="action-btn detail-refresh-btn"
+                         class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:bg-foreground/4 enabled:hover:text-foreground disabled:cursor-wait disabled:opacity-45"
                          type="button"
                          onclick={() => void refreshCurrentConversation()}
                          disabled={isConversationRefreshing}
                          aria-label={t('detail.refresh_current')}
                          title={t('detail.refresh_current')}
                      >
-                         <span class="icon-inline" class:refresh-icon-spinning={isConversationRefreshing} aria-hidden="true">
+                         <span class={cn('inline-flex shrink-0 items-center justify-center leading-none', isConversationRefreshing && 'animate-spin')} aria-hidden="true">
                              <RotateCw size={16} />
                          </span>
                      </button>
-                    <button class="action-btn detail-delete-btn" onclick={openDeleteDialog} type="button" disabled={isDeleting || !canDeleteSession(selectedSession)} aria-label={isDeleting ? t('actions.deleting') : t('actions.delete_session')} title={t('actions.delete_session')}>
+                    <button class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:bg-accent-red/10 enabled:hover:text-accent-red disabled:cursor-not-allowed disabled:opacity-45" onclick={openDeleteDialog} type="button" disabled={isDeleting || !canDeleteSession(selectedSession)} aria-label={isDeleting ? t('actions.deleting') : t('actions.delete_session')} title={t('actions.delete_session')}>
                         <Trash2 size={16} />
                     </button>
                 </div>
             {/if}
         </div>
         <div
-            class="conversation-detail"
+            class="flex-1 overflow-y-auto scroll-smooth p-6"
             id="conversationDetail"
             bind:this={conversationDetailElement}
             onscroll={handleConversationDetailScroll}
         >
             {#if currentConversation}
-                <div class="conversation-header" bind:this={conversationHeaderElement}>
-                    <div class="conversation-info">
+                <div class="mx-auto mb-6 max-w-[860px] pb-4" bind:this={conversationHeaderElement}>
+                    <div class="flex flex-wrap gap-2 text-base text-secondary-foreground [&>span]:flex [&>span]:items-center [&>span]:gap-1.5">
                         {#if showSessionIds}
                             <span><MessageSquare size={12} /> {t('common.id')}: {selectedSession ? displaySessionId(selectedSession) : currentConversation.session_id}</span>
                         {/if}
@@ -3382,19 +3401,19 @@
                             <span>{selectedSession.summary}</span>
                         {/if}
                         {#if sessionWorkspaceDir(selectedSession)}
-                            <div class="menu-anchor project-menu-anchor">
+                            <div class="relative inline-flex items-center">
                                 <button
-                                    class="conversation-info-btn"
+                                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border-none bg-transparent px-2 py-1 leading-none text-inherit transition-colors duration-150 hover:bg-foreground/4 hover:text-foreground"
                                     type="button"
                                     aria-expanded={isProjectMenuOpen}
                                     onclick={toggleProjectMenu}
                                 >
-                                    <span class="icon-inline folder-info-icon" aria-hidden="true">
+                                    <span class="inline-flex shrink-0 items-center justify-center leading-none text-secondary-foreground" aria-hidden="true">
                                         <FolderOpen size={13} />
                                     </span>
                                     <span>{baseName(sessionWorkspaceDir(selectedSession))}</span>
                                 </button>
-                                <div class="hover-menu" class:show-menu={isProjectMenuOpen}>
+                                <div class={cn('absolute top-[calc(100%+4px)] left-0 right-auto z-20 min-w-[188px] flex-col gap-1 rounded-md border border-border bg-card p-1 shadow-lg [&_button]:min-h-9 [&_button]:cursor-pointer [&_button]:whitespace-nowrap [&_button]:rounded-sm [&_button]:border-0 [&_button]:bg-transparent [&_button]:px-2 [&_button]:text-left [&_button]:text-base [&_button]:text-foreground [&_button:hover]:bg-hover', isProjectMenuOpen ? 'flex' : 'hidden')}>
                                     <button type="button" onclick={handleProjectPathCopy}>
                                         {t('actions.copy_path')}
                                     </button>
@@ -3408,30 +3427,30 @@
                         {/if}
                     </div>
                     {#if selectedSession?.resumeCommand}
-                        <div class="detail-card">
-                            <div class="detail-card-header">
-                                <span class="detail-card-label">{t('detail.resume_command')}</span>
-                                <div class="detail-card-actions">
+                        <div class="mt-2 flex items-center gap-2">
+                            <div class="contents">
+                                <span class="shrink-0 whitespace-nowrap text-xs font-medium text-muted-foreground">{t('detail.resume_command')}</span>
+                                <div class="order-2 flex shrink-0 items-center gap-2">
                                     <button
-                                        class="inline-icon-btn"
+                                        class="inline-flex size-7 cursor-pointer items-center justify-center rounded-sm border border-border bg-card p-0 text-secondary-foreground transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground"
                                         onclick={() => copyText(selectedSession.resumeCommand!, keyMessage('toast.resume_command_copied'))}
                                         type="button"
                                         title={t('detail.copy_resume_command')}
                                     >
-                                        <Copy size={14} />
+                                        <Copy size={14} class="size-4" />
                                     </button>
                                     {#if !isWebMode}
-                                        <div class="menu-anchor">
+                                        <div class="relative inline-flex">
                                             <button
-                                                class="inline-icon-btn"
+                                                class="inline-flex size-7 cursor-pointer items-center justify-center rounded-sm border border-border bg-card p-0 text-secondary-foreground transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground"
                                                 type="button"
                                                 title={t('detail.open_terminal')}
                                                 aria-expanded={isTerminalMenuOpen}
                                                 onclick={toggleTerminalMenu}
                                             >
-                                                <Terminal size={14} />
+                                                <Terminal size={14} class="size-4" />
                                             </button>
-                                            <div class="hover-menu" class:show-menu={isTerminalMenuOpen}>
+                                            <div class={cn('absolute top-[calc(100%+8px)] right-4 z-20 min-w-[188px] flex-col gap-1 rounded-md border border-border bg-card p-1 shadow-lg [&_button]:min-h-9 [&_button]:cursor-pointer [&_button]:whitespace-nowrap [&_button]:rounded-sm [&_button]:border-0 [&_button]:bg-transparent [&_button]:px-2 [&_button]:text-left [&_button]:text-base [&_button]:text-foreground [&_button:hover]:bg-hover', isTerminalMenuOpen ? 'flex' : 'hidden')}>
                                                 {#if isMacDesktop}
                                                     <button type="button" onclick={(event) => openResumeTerminal('terminal', event)}>
                                                         {t('detail.open_in_terminal_app')}
@@ -3455,51 +3474,50 @@
                                     {/if}
                                 </div>
                             </div>
-                            <div class="detail-card-value detail-card-code">{selectedSession.resumeCommand}</div>
+                            <div class="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-sm leading-[1.5] text-secondary-foreground">{selectedSession.resumeCommand}</div>
                         </div>
                     {/if}
                 </div>
                 <div
-                    class="messages-container"
+                    class="messages-container mx-auto flex w-full max-w-[860px] flex-col gap-2 px-1 pb-8 [&.process-details-hidden>.process-detail]:hidden"
                     class:process-details-hidden={!renderedProcessDetails}
                     bind:this={messagesContainerElement}
                 >
                     {#each getMountedConversationBlocks(currentConversation.blocks) as block}
                         {#if isToolGroupBlock(block)}
                             <details
-                                class={`message message-collapsible ${getMessageBlockClass(block)}`}
-                                class:process-detail={!isFinalAnswerBlock(block)}
+                                class={cn('message message-collapsible tool-group-message group overflow-hidden', getMessageBlockClass(block), !isFinalAnswerBlock(block) && 'process-detail')}
                             >
-                                <summary class="tool-group-summary" onclick={() => toggleMessageTimestamp(block.seqStart)}>
-                                    <div class="tool-group-summary-main">
-                                        <div class="tool-group-summary-copy">
-                                            <span class="tool-group-title">{getToolGroupSummary(block)}</span>
+                                <summary class="flex min-h-[42px] cursor-pointer list-none flex-col justify-center gap-1 px-3 py-2 [&::-webkit-details-marker]:hidden" onclick={() => toggleMessageTimestamp(block.seqStart)}>
+                                    <div class="flex items-center justify-between gap-2">
+                                        <div class="flex min-w-0 flex-wrap items-center gap-2">
+                                            <span class="text-base font-semibold tracking-[-0.01em] text-secondary-foreground">{getToolGroupSummary(block)}</span>
                                         </div>
                                     </div>
                                 </summary>
-                                <div class="tool-group-body">
+                                <div class="flex flex-col gap-2 border-t border-divider p-2">
                                     {#each getToolGroupChildren(block) as toolBlock}
-                                        <details class={`message message-collapsible message-in-tool-group ${getMessageBlockClass(toolBlock)}`}>
-                                            <summary class="message-header" onclick={() => toggleMessageTimestamp(toolBlock.seqStart)}>
-                                                <div class="message-header-main">
+                                        <details class={cn('message message-collapsible group overflow-hidden', getMessageBlockClass(toolBlock), 'm-0 rounded-sm')}>
+                                            <summary class="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 bg-transparent px-3 py-2 group-open:border-b group-open:border-divider [&::-webkit-details-marker]:hidden" onclick={() => toggleMessageTimestamp(toolBlock.seqStart)}>
+                                                <div class="flex items-center gap-2">
                                                     {#if toolBlock.name}
-                                                        <span class="tool-call-name">{toolBlock.name}</span>
+                                                        <span class="rounded-full bg-white/45 px-2 py-0.5 text-sm font-semibold text-foreground">{toolBlock.name}</span>
                                                     {/if}
                                                 </div>
                                             </summary>
-                                            <div class="message-collapsible-body">
+                                            <div class="px-3 pb-3">
                                                 {#if toolBlock.callId}
-                                                    <div class="tool-call-meta">{t('detail.call_id')}: {toolBlock.callId}</div>
+                                                    <div class="text-xs tracking-[0.2px] text-muted-foreground">{t('detail.call_id')}: {toolBlock.callId}</div>
                                                 {/if}
                                                 {#if isRawTextBlock(toolBlock)}
-                                                    <pre class="message-content message-raw-content">{toolBlock.content}</pre>
+                                                    <pre class="message-content message-raw-content m-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere] rounded-sm bg-muted/72 p-2">{toolBlock.content}</pre>
                                                 {:else if MarkdownComponent}
-                                                    <MarkdownComponent content={toolBlock.content} />
+                                                    <MarkdownComponent content={toolBlock.content} class={cn('pt-2', isCompactMessageBlock(toolBlock) && 'text-base leading-[1.45]')} />
                                                 {:else}
-                                                    <pre class="message-content message-raw-content">{toolBlock.content}</pre>
+                                                    <pre class="message-content message-raw-content m-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere] rounded-sm bg-muted/72 p-2">{toolBlock.content}</pre>
                                                 {/if}
                                                 {#if isMessageTimestampVisible(toolBlock.seqStart) && toolBlock.timestamp}
-                                                    <div class="message-footer"><span class="message-ts">{toolBlock.timestamp}</span></div>
+                                                    <div class="mt-2 flex justify-end"><span class="whitespace-nowrap text-2xs text-muted-foreground">{toolBlock.timestamp}</span></div>
                                                 {/if}
                                             </div>
                                         </details>
@@ -3507,41 +3525,58 @@
                                 </div>
                             </details>
                                 {#if isMessageTimestampVisible(block.seqStart) && block.timestamp}
-                                    <div class="message-footer"><span class="message-ts">{block.timestamp}</span></div>
+                                    <div class="mt-2 flex justify-end"><span class="whitespace-nowrap text-2xs text-muted-foreground">{block.timestamp}</span></div>
                                 {/if}
                         {:else if isCollapsibleBlock(block)}
                             <details
-                                class={`message message-collapsible ${getMessageBlockClass(block)}`}
-                                class:process-detail={!isFinalAnswerBlock(block)}
+                                class={cn(
+                                    'message message-collapsible group overflow-hidden',
+                                    getMessageBlockClass(block),
+                                    isAssistantMessageBlock(block) && 'p-0 open:rounded-md open:border open:border-border open:bg-card',
+                                    !isFinalAnswerBlock(block) && 'process-detail',
+                                    isBlockSearchMatch(block) && 'search-hit border-accent-yellow ring-2 ring-accent-yellow/18'
+                                )}
                             >
-                                <summary class="message-header" onclick={() => toggleMessageTimestamp(block.seqStart)}>
-                                    <div class="message-header-main">
+                                <summary
+                                    class={cn(
+                                        'flex cursor-pointer list-none items-center justify-between gap-2 bg-transparent group-open:border-b group-open:border-divider [&::-webkit-details-marker]:hidden',
+                                        isAssistantMessageBlock(block)
+                                            ? 'min-h-7 px-0.5 py-1 group-open:min-h-9 group-open:px-3 group-open:py-2'
+                                            : 'min-h-9 px-3 py-2',
+                                        isBlockSearchMatch(block) && 'bg-accent-yellow/8'
+                                    )}
+                                    onclick={() => toggleMessageTimestamp(block.seqStart)}
+                                >
+                                    <div class="flex items-center gap-2">
                                         {#if block.name}
-                                            <span class="tool-call-name">{block.name}</span>
+                                            <span class="rounded-full bg-white/45 px-2 py-0.5 text-sm font-semibold text-foreground">{block.name}</span>
                                         {/if}
                                     </div>
                                 </summary>
-                                <div class="message-collapsible-body">
+                                <div class="px-3 pb-3">
                                     {#if block.kind !== 'thinking' && block.callId}
-                                        <div class="tool-call-meta">{t('detail.call_id')}: {block.callId}</div>
+                                        <div class="text-xs tracking-[0.2px] text-muted-foreground">{t('detail.call_id')}: {block.callId}</div>
                                     {/if}
                                     {#if isRawTextBlock(block)}
-                                        <pre class="message-content message-raw-content">{block.content}</pre>
+                                        <pre class="message-content message-raw-content m-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere] rounded-sm bg-muted/72 p-2">{block.content}</pre>
                                     {:else if MarkdownComponent}
-                                        <MarkdownComponent content={block.content} />
+                                        <MarkdownComponent content={block.content} class={cn('pt-2', isCompactMessageBlock(block) && 'text-base leading-[1.45]')} />
                                     {:else}
-                                        <pre class="message-content message-raw-content">{block.content}</pre>
+                                        <pre class="message-content message-raw-content m-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere] rounded-sm bg-muted/72 p-2">{block.content}</pre>
                                     {/if}
                                     {#if isMessageTimestampVisible(block.seqStart) && block.timestamp}
-                                        <div class="message-footer"><span class="message-ts">{block.timestamp}</span></div>
+                                        <div class="mt-2 flex justify-end"><span class="whitespace-nowrap text-2xs text-muted-foreground">{block.timestamp}</span></div>
                                     {/if}
                                 </div>
                             </details>
                         {:else}
                             <div
-                                class={`message ${getMessageBlockClass(block)}`}
-                                class:process-detail={!isFinalAnswerBlock(block)}
-                                class:search-hit={isBlockSearchMatch(block)}
+                                class={cn(
+                                    'message',
+                                    getMessageBlockClass(block),
+                                    !isFinalAnswerBlock(block) && 'process-detail',
+                                    isBlockSearchMatch(block) && 'search-hit border-accent-yellow ring-2 ring-accent-yellow/18'
+                                )}
                                 data-progress-anchor={isConversationProgressBlock(block) ? 'true' : undefined}
                                 data-progress-key={isConversationProgressBlock(block) ? getConversationProgressKey(block) : undefined}
                                 role="button"
@@ -3554,14 +3589,14 @@
                                     }
                                 }}
                             >
-                                {#if block.name}<div class="tool-call-name">{block.name}</div>{/if}
+                                {#if block.name}<div class="rounded-full bg-white/45 px-2 py-0.5 text-sm font-semibold text-foreground">{block.name}</div>{/if}
                                 {#if MarkdownComponent}
                                     <MarkdownComponent content={block.content} />
                                 {:else}
-                                    <pre class="message-content message-raw-content">{block.content}</pre>
+                                    <pre class="message-content message-raw-content m-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere]">{block.content}</pre>
                                 {/if}
                                 {#if isMessageTimestampVisible(block.seqStart) && block.timestamp}
-                                    <div class="message-footer"><span class="message-ts">{block.timestamp}</span></div>
+                                    <div class="mt-2 flex justify-end"><span class="whitespace-nowrap text-2xs text-muted-foreground">{block.timestamp}</span></div>
                                 {/if}
                             </div>
                         {/if}
@@ -3574,17 +3609,16 @@
       {#if currentView === 'detail' && currentConversation}
         {#if conversationProgressAnchors.length > 0}
             <div
-                class="detail-progress-nav"
+                class="group/nav fixed top-[132px] left-[calc(var(--sidebar-current-width,var(--sidebar-width))+4px)] z-[1050] min-h-12 w-4 overflow-visible max-md:top-[108px] max-md:left-1 max-md:min-h-10"
                 style={`height: ${getConversationProgressNavHeight(conversationProgressAnchors.length)}`}
                 role="group"
                 aria-label={t('detail.conversation_progress')}
                 onmouseleave={closeConversationProgressPreview}
             >
-                <div class="detail-progress-marks">
+                <div class="absolute inset-0 flex w-4 flex-col items-stretch justify-between py-1.5">
                     {#each conversationProgressAnchors as anchor}
                         <button
-                            class="detail-progress-anchor detail-progress-mark"
-                            class:active={anchor.key === activeConversationProgressKey}
+                            class="group relative min-h-1 max-h-3.5 w-4 flex-1 basis-0 cursor-pointer border-0 bg-transparent p-0 opacity-48 shadow-none transition-opacity duration-150 hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none group-focus-within/nav:opacity-100 group-hover/nav:opacity-100"
                             type="button"
                             data-progress-key={anchor.key}
                             aria-current={anchor.key === activeConversationProgressKey ? 'location' : undefined}
@@ -3594,10 +3628,17 @@
                             onblur={closeConversationProgressPreview}
                             onclick={() => jumpToConversationProgressAnchor(anchor)}
                         >
+                            <span
+                                class={cn(
+                                    'absolute top-1/2 left-0 h-0.5 w-2 -translate-y-1/2 rounded-full bg-muted-foreground/38 transition-[width,height,background-color] duration-150 group-hover:w-4 group-hover:bg-secondary-foreground/72 group-focus-visible:w-4 group-focus-visible:bg-secondary-foreground/72 max-md:w-1.5 max-md:group-hover:w-2.5',
+                                    anchor.key === activeConversationProgressKey && 'h-[3px] w-4 bg-foreground/74 group-hover:bg-foreground/74 max-md:w-3.5'
+                                )}
+                                aria-hidden="true"
+                            ></span>
                             {#if hoveredConversationProgressKey === anchor.key}
-                                <span class="detail-progress-preview" aria-hidden="true">
-                                    <span class="detail-progress-preview-label">{anchor.preview}</span>
-                                    <Bookmark class="detail-progress-preview-icon" size={16} />
+                                <span class="pointer-events-none absolute top-1/2 left-6 flex min-h-[38px] w-[min(360px,42vw)] -translate-y-1/2 items-center gap-2 rounded-lg border border-border/76 bg-card/92 py-0 pl-[13px] pr-[11px] text-secondary-foreground shadow-sm backdrop-blur-[10px] max-md:hidden" aria-hidden="true">
+                                    <span class="min-w-0 flex-1 truncate text-left text-sm font-medium leading-[1.35]">{anchor.preview}</span>
+                                    <Bookmark class="size-4 shrink-0 text-muted-foreground" size={16} />
                                 </span>
                             {/if}
                         </button>
@@ -3607,10 +3648,10 @@
         {/if}
      {/if}
 
-  <div class="refresh-toast" class:show={showToast} role="status" aria-live="polite" aria-atomic="true" aria-hidden={!showToast}>
-      <div class="refresh-content">
+  <div class={cn('pointer-events-none fixed right-6 bottom-6 z-[2200] max-w-[min(360px,calc(100vw-48px))] transition-[transform,opacity] duration-150', showToast ? 'translate-y-0 opacity-100' : 'translate-y-20 opacity-0')} role="status" aria-live="polite" aria-atomic="true" aria-hidden={!showToast}>
+      <div class="flex min-h-[42px] items-center gap-2 rounded-lg bg-chrome-bg px-4 py-3 text-base font-medium text-chrome-text shadow-md">
           {#if toastType === 'syncing'}
-              <LoaderCircle class="spinner-small" size={14} />
+              <LoaderCircle class="animate-spin" size={14} />
               <span>{resolveMessage(toastMessage)}</span>
           {:else if toastType === 'error'}
               <CircleAlert size={14} />
@@ -3624,7 +3665,7 @@
 </main>
 
   <button
-      class="floating-search-trigger"
+      class="fixed right-6 bottom-6 z-[1200] inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-card p-0 text-foreground shadow-md transition-[background-color,color,border-color,transform] duration-150 hover:-translate-y-px hover:border-accent-blue hover:bg-hover"
       id="openSearchBtn"
       onclick={openSearch}
       type="button"
@@ -3635,31 +3676,31 @@
       <Search size={18} />
   </button>
 
-  <div class="search-modal" id="searchModal" 
-       class:active={isSearchModalOpen} 
-       role="button" 
+  <div class={cn('fixed inset-0 z-[2000] justify-center bg-overlay p-6 backdrop-blur-[6px] max-sm:pt-6', isSearchModalOpen ? 'flex items-start pt-[max(72px,8vh)]' : 'hidden')} id="searchModal"
+       role="button"
        tabindex="0"
        onclick={handleModalBackdropClick}
        onkeydown={(e) => e.key === 'Escape' && closeSearch()}>
-      <div class="search-container" role="dialog" aria-modal="true" aria-label={t('search.placeholder')} tabindex="-1">
+      <div class="chrome-scope flex max-h-[min(640px,calc(100dvh-112px))] w-full max-w-[720px] animate-modal flex-col overflow-hidden rounded-2xl border border-border bg-background text-foreground shadow-lg max-sm:max-h-[calc(100dvh-48px)]" role="dialog" aria-modal="true" aria-label={t('search.placeholder')} tabindex="-1">
            <!-- svelte-ignore a11y_no_noninteractive_element_interactions a11y_no_static_element_interactions -->
-          <div class="search-input-wrapper" role="button" tabindex="0" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
+          <div class="mx-4 mt-4 flex min-h-[52px] shrink-0 items-center gap-3 rounded-lg bg-muted px-3 text-secondary-foreground" role="button" tabindex="0" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
               <Search size={16} />
-              <input type="text" id="searchInput" placeholder={t('search.placeholder')} aria-label={t('search.placeholder')}
-                     bind:value={searchQuery} 
+              <input type="text" id="searchInput" class="min-w-0 flex-1 border-none bg-transparent p-0 text-xl text-foreground outline-none placeholder:text-muted-foreground" placeholder={t('search.placeholder')} aria-label={t('search.placeholder')}
+                     bind:value={searchQuery}
                      oninput={handleSearchInput} />
-              <button class="btn-close-search" onclick={closeSearch} type="button" aria-label={t('actions.cancel')} title={t('actions.cancel')}><X size={18} /></button>
+              <button class="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-muted-foreground hover:bg-hover hover:text-foreground" onclick={closeSearch} type="button" aria-label={t('actions.cancel')} title={t('actions.cancel')}><X size={18} /></button>
           </div>
-          <div class="search-filter-bar">
-              <div class="search-filter-group" role="group" aria-label={t('search.time_range')}>
-                  <button class:active={searchTimeRange === 'all'} class="filter-chip" aria-pressed={searchTimeRange === 'all'} type="button" onclick={() => setSearchTimeRange('all')}>{t('search.all')}</button>
-                  <button class:active={searchTimeRange === '7d'} class="filter-chip" aria-pressed={searchTimeRange === '7d'} type="button" onclick={() => setSearchTimeRange('7d')}>{t('search.last_days', { days: 7 })}</button>
-                  <button class:active={searchTimeRange === '30d'} class="filter-chip" aria-pressed={searchTimeRange === '30d'} type="button" onclick={() => setSearchTimeRange('30d')}>{t('search.last_days', { days: 30 })}</button>
-                  <button class:active={searchTimeRange === '90d'} class="filter-chip" aria-pressed={searchTimeRange === '90d'} type="button" onclick={() => setSearchTimeRange('90d')}>{t('search.last_days', { days: 90 })}</button>
+          <div class="flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 pt-3 pb-4">
+              <div class="inline-flex gap-0.5 rounded-md bg-muted p-[3px]" role="group" aria-label={t('search.time_range')}>
+                  <button class={cn('min-h-7 cursor-pointer whitespace-nowrap rounded-sm border-none px-2.5 text-sm transition-colors duration-150', searchTimeRange === 'all' ? 'bg-background text-foreground shadow-sm' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-pressed={searchTimeRange === 'all'} type="button" onclick={() => setSearchTimeRange('all')}>{t('search.all')}</button>
+                  <button class={cn('min-h-7 cursor-pointer whitespace-nowrap rounded-sm border-none px-2.5 text-sm transition-colors duration-150', searchTimeRange === '7d' ? 'bg-background text-foreground shadow-sm' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-pressed={searchTimeRange === '7d'} type="button" onclick={() => setSearchTimeRange('7d')}>{t('search.last_days', { days: 7 })}</button>
+                  <button class={cn('min-h-7 cursor-pointer whitespace-nowrap rounded-sm border-none px-2.5 text-sm transition-colors duration-150', searchTimeRange === '30d' ? 'bg-background text-foreground shadow-sm' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-pressed={searchTimeRange === '30d'} type="button" onclick={() => setSearchTimeRange('30d')}>{t('search.last_days', { days: 30 })}</button>
+                  <button class={cn('min-h-7 cursor-pointer whitespace-nowrap rounded-sm border-none px-2.5 text-sm transition-colors duration-150', searchTimeRange === '90d' ? 'bg-background text-foreground shadow-sm' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-pressed={searchTimeRange === '90d'} type="button" onclick={() => setSearchTimeRange('90d')}>{t('search.last_days', { days: 90 })}</button>
               </div>
-              <div class="search-filter-group search-filter-group-right">
-                  <label class="search-filter-select">
+              <div class="ml-auto inline-flex items-center justify-end gap-2 max-sm:ml-0">
+                  <label class="relative inline-flex items-center">
                       <select
+                          class="h-8 min-w-24 cursor-pointer appearance-none rounded-sm border border-border bg-transparent py-0 pl-3 pr-[30px] text-sm text-secondary-foreground outline-none transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground focus-visible:border-accent-blue"
                           aria-label={t('search.sort_by')}
                           value={searchSort}
                           onchange={(event) => setSearchSort(event.currentTarget.value as SearchSort)}
@@ -3667,11 +3708,12 @@
                           <option value="relevance">{t('search.relevance')}</option>
                           <option value="recent">{t('search.recent')}</option>
                       </select>
-                      <span class="search-filter-select-arrow" aria-hidden="true"><ChevronDown size={16} /></span>
+                      <span class="pointer-events-none absolute right-2 inline-flex size-3.5 items-center justify-center text-muted-foreground [&_svg]:size-3.5" aria-hidden="true"><ChevronDown size={16} /></span>
                   </label>
                   {#if currentProject}
-                      <label class="search-filter-select">
+                      <label class="relative inline-flex items-center">
                           <select
+                              class="h-8 min-w-24 cursor-pointer appearance-none rounded-sm border border-border bg-transparent py-0 pl-3 pr-[30px] text-sm text-secondary-foreground outline-none transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground focus-visible:border-accent-blue"
                               aria-label={t('search.scope')}
                               value={searchProjectOnly ? 'current' : 'all'}
                               onchange={(event) => setSearchProjectOnly(event.currentTarget.value === 'current')}
@@ -3679,32 +3721,32 @@
                               <option value="all">{t('search.all_projects')}</option>
                               <option value="current">{t('search.current_project')}</option>
                           </select>
-                          <span class="search-filter-select-arrow" aria-hidden="true"><ChevronDown size={16} /></span>
+                          <span class="pointer-events-none absolute right-2 inline-flex size-3.5 items-center justify-center text-muted-foreground [&_svg]:size-3.5" aria-hidden="true"><ChevronDown size={16} /></span>
                       </label>
                   {/if}
               </div>
           </div>
           {#if searchQuery.trim()}
-          <div class="search-results-count" role="status" aria-live="polite">{t('common.count.results', { count: searchTotalCount })}</div>
-          <div class="search-modal-results" id="searchModalResults">
+          <div class="shrink-0 border-t border-divider px-6 pb-2 pt-3 text-sm text-secondary-foreground" role="status" aria-live="polite">{t('common.count.results', { count: searchTotalCount })}</div>
+          <div class="min-h-0 overflow-y-auto overscroll-contain px-3 pt-2 pb-3 [scrollbar-gutter:stable]" id="searchModalResults">
               {#if searchQuery.trim() && searchResults.length === 0}
-                  <div class="search-empty-state"><Search size={24} /><span>{t('search.no_results')}</span></div>
+                  <div class="flex flex-col items-center gap-3 px-6 py-8 text-base text-secondary-foreground"><Search size={24} /><span>{t('search.no_results')}</span></div>
               {:else}
                   {#each searchResults as result}
-                      <button class="conversation-item" onclick={() => handleSearchResultClick(result)} type="button">
-                          <div class="conversation-title">
+                      <button class="mb-1 block w-full cursor-pointer rounded-lg border-none bg-transparent px-3 py-4 text-left text-inherit transition-colors duration-150 hover:bg-muted" onclick={() => handleSearchResultClick(result)} type="button">
+                          <div class="mb-2 line-clamp-2 text-lg font-medium text-foreground">
                               <span>{result.title}</span>
                               {#if showSessionIds}
-                                  <span class="conversation-session-id">{formatConversationSessionId(result.display_id)}</span>
+                                  <span class="font-normal text-muted-foreground">{formatConversationSessionId(result.display_id)}</span>
                               {/if}
                           </div>
                           {#if result.snippet}
-                              <div class="conversation-snippet search-snippet">{@html result.snippet}</div>
+                              <div class="mb-2 line-clamp-2 text-base leading-[1.45] text-secondary-foreground [&_mark]:rounded-xs [&_mark]:bg-accent-yellow/22 [&_mark]:px-0.5 [&_mark]:text-foreground">{@html result.snippet}</div>
                           {/if}
-                           <div class="conversation-meta">
-                                <span class="meta-item"><Folder size={12} /> {result.project}</span>
-                                {#if result.summary}<span class="meta-item">{result.summary}</span>{/if}
-                                <span class="meta-item"><Clock size={12} /> {result.date}</span>
+                           <div class="flex flex-1 flex-wrap items-center gap-3 overflow-hidden text-sm text-secondary-foreground">
+                                <span class="inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden whitespace-nowrap text-ellipsis last:text-muted-foreground"><Folder size={12} /> {result.project}</span>
+                                {#if result.summary}<span class="inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden whitespace-nowrap text-ellipsis last:text-muted-foreground">{result.summary}</span>{/if}
+                                <span class="inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden whitespace-nowrap text-ellipsis last:text-muted-foreground"><Clock size={12} /> {result.date}</span>
                            </div>
                       </button>
                   {/each}
@@ -3715,49 +3757,48 @@
   </div>
 
   <div
-      class="index-modal"
-      class:active={isIndexModalOpen}
+      class={cn('fixed inset-0 z-[2050] justify-center bg-overlay p-6 backdrop-blur-[6px] max-sm:p-3', isIndexModalOpen ? 'flex items-center' : 'hidden')}
       role="button"
       tabindex="0"
       onclick={handleIndexModalBackdropClick}
       onkeydown={(e) => e.key === 'Escape' && closeIndexModal()}
   >
-      <div class="index-modal-card" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
-          <div class="settings-layout">
-          <aside class="settings-sidebar">
-              <h3 id="settings-title">{t('index.title')}</h3>
-          <nav class="index-tab-bar" aria-label={t('index.title')}>
-              <button class="index-tab-btn" class:active={indexModalTab === 'general'} aria-current={indexModalTab === 'general' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('general')}>
-                  <Settings size={16} /><span>{t('index.general')}</span>
+      <div class="chrome-scope flex h-[min(660px,calc(100dvh-48px))] w-full max-w-[960px] animate-modal flex-col overflow-hidden rounded-sm border border-border bg-background text-base text-foreground shadow-lg max-sm:h-[min(640px,calc(100dvh-24px))]" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
+          <div class="grid min-h-0 flex-1 grid-cols-[148px_minmax(0,1fr)] max-sm:flex max-sm:flex-col">
+          <aside class="flex min-h-0 flex-col gap-3 border-r border-divider bg-muted px-2 py-3 max-sm:shrink-0 max-sm:gap-0 max-sm:border-none max-sm:px-4 max-sm:py-2">
+              <h3 id="settings-title" class="px-2 text-lg font-semibold leading-6 max-sm:hidden">{t('index.title')}</h3>
+          <nav class="flex min-h-0 flex-col gap-0.5 overflow-y-auto max-sm:flex-row max-sm:overflow-x-auto" aria-label={t('index.title')}>
+              <button class={cn('flex min-h-[30px] min-w-0 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border-none px-2 py-[5px] text-left text-base transition-colors duration-150', indexModalTab === 'general' ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-current={indexModalTab === 'general' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('general')}>
+                  <Settings size={16} class="size-[15px] max-sm:hidden" /><span>{t('index.general')}</span>
               </button>
-              <button class="index-tab-btn" class:active={indexModalTab === 'overview'} aria-current={indexModalTab === 'overview' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('overview')}>
-                  <Database size={16} /><span>{t('index.overview')}</span>
+              <button class={cn('flex min-h-[30px] min-w-0 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border-none px-2 py-[5px] text-left text-base transition-colors duration-150', indexModalTab === 'overview' ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-current={indexModalTab === 'overview' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('overview')}>
+                  <Database size={16} class="size-[15px] max-sm:hidden" /><span>{t('index.overview')}</span>
               </button>
-              <button class="index-tab-btn" class:active={indexModalTab === 'sessions'} aria-current={indexModalTab === 'sessions' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('sessions')}>
-                  <MessageSquare size={16} /><span>{t('index.indexed_sessions')}</span>
+              <button class={cn('flex min-h-[30px] min-w-0 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border-none px-2 py-[5px] text-left text-base transition-colors duration-150', indexModalTab === 'sessions' ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-current={indexModalTab === 'sessions' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('sessions')}>
+                  <MessageSquare size={16} class="size-[15px] max-sm:hidden" /><span>{t('index.indexed_sessions')}</span>
               </button>
-              <button class="index-tab-btn" class:active={indexModalTab === 'providers'} aria-current={indexModalTab === 'providers' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('providers')}>
-                  <Folder size={16} /><span>{t('index.provider_paths')}</span>
+              <button class={cn('flex min-h-[30px] min-w-0 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border-none px-2 py-[5px] text-left text-base transition-colors duration-150', indexModalTab === 'providers' ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-current={indexModalTab === 'providers' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('providers')}>
+                  <Folder size={16} class="size-[15px] max-sm:hidden" /><span>{t('index.provider_paths')}</span>
               </button>
-              <button class="index-tab-btn" class:active={indexModalTab === 'about'} aria-current={indexModalTab === 'about' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('about')}>
-                  <Info size={16} /><span>{t('about.title')}</span>
+              <button class={cn('flex min-h-[30px] min-w-0 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border-none px-2 py-[5px] text-left text-base transition-colors duration-150', indexModalTab === 'about' ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-current={indexModalTab === 'about' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('about')}>
+                  <Info size={16} class="size-[15px] max-sm:hidden" /><span>{t('about.title')}</span>
               </button>
           </nav>
           </aside>
-          <div class="settings-main">
-              <header class="settings-page-heading">
-                  <h4>{t(indexModalTab === 'general' ? 'index.general' : indexModalTab === 'overview' ? 'index.overview' : indexModalTab === 'sessions' ? 'index.indexed_sessions' : indexModalTab === 'providers' ? 'index.provider_paths' : 'about.title')}</h4>
-                  <button class="btn-close-search" onclick={closeIndexModal} type="button" aria-label={t('actions.cancel')} title={t('actions.cancel')}><X size={18} /></button>
+          <div class="flex min-h-0 min-w-0 flex-col overflow-hidden max-sm:flex-1">
+              <header class="flex shrink-0 items-center justify-between gap-4 px-4 py-3">
+                  <h4 class="text-xl font-medium leading-6">{t(indexModalTab === 'general' ? 'index.general' : indexModalTab === 'overview' ? 'index.overview' : indexModalTab === 'sessions' ? 'index.indexed_sessions' : indexModalTab === 'providers' ? 'index.provider_paths' : 'about.title')}</h4>
+                  <button class="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-muted-foreground hover:bg-hover hover:text-foreground" onclick={closeIndexModal} type="button" aria-label={t('actions.cancel')} title={t('actions.cancel')}><X size={18} /></button>
               </header>
-          <div class="settings-content">
+          <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-hidden bg-transparent">
           {#if indexModalTab === 'general'}
-              <div class="settings-scroll-area settings-general">
-                  <section class="settings-group" aria-label={t('index.general')}>
-                      <div class="settings-row">
+              <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-4 pb-3 [scrollbar-gutter:stable]">
+                  <section class="shrink-0 rounded-sm bg-muted px-4" aria-label={t('index.general')}>
+                      <div class="grid min-h-[52px] grid-cols-[minmax(0,1fr)_auto] items-center gap-5 py-3 text-base font-medium">
                           <span>{t('index.language')}</span>
-                          <div class="settings-language-control">
+                          <div class="relative w-40 max-w-full max-sm:w-32">
                               <select
-                                  class="settings-language-select"
+                                  class="h-8 w-full cursor-pointer appearance-none rounded-sm border border-border bg-transparent py-0 pl-3 pr-8 text-base text-foreground"
                                   aria-label={t('index.language')}
                                   value={locale}
                                   onchange={(event) => updateLocale(event.currentTarget.value as Locale)}
@@ -3765,56 +3806,56 @@
                                   <option value="zh">{t('index.locale.zh')}</option>
                                   <option value="en">{t('index.locale.en')}</option>
                               </select>
-                              <ChevronDown size={14} />
+                              <ChevronDown size={14} class="pointer-events-none absolute top-[9px] right-3 text-secondary-foreground" />
                           </div>
                       </div>
-                      <button class="index-switch-btn" class:active={compactProjectPaths} type="button" role="switch" aria-checked={compactProjectPaths} onclick={toggleCompactProjectPaths}>
-                          <span class="settings-row-copy"><span>{t('index.compact_paths')}</span><small>{t('index.compact_paths_hint')}</small></span>
-                          <span class="index-switch-track" aria-hidden="true"><span class="index-switch-thumb"></span></span>
+                      <button class="group grid min-h-14 w-full min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-5 rounded-none border-t border-divider bg-transparent px-0 py-2.5 text-left text-base font-medium text-foreground transition-colors duration-150 last:pb-4" type="button" role="switch" aria-checked={compactProjectPaths} onclick={toggleCompactProjectPaths}>
+                          <span class="flex min-w-0 flex-col gap-1"><span>{t('index.compact_paths')}</span><small class="text-sm leading-[1.45] text-secondary-foreground">{t('index.compact_paths_hint')}</small></span>
+                          <span class={cn('relative h-5 w-[34px] shrink-0 rounded-full transition-colors duration-150', compactProjectPaths ? 'bg-primary' : 'bg-muted-foreground/28 group-hover:bg-secondary-foreground/40')} aria-hidden="true"><span class={cn('absolute top-[3px] left-[3px] size-3.5 rounded-full bg-white shadow-sm transition-transform duration-150', compactProjectPaths && 'translate-x-[14px]')}></span></span>
                       </button>
-                      <button class="index-switch-btn" class:active={hideFunctionCalls} type="button" role="switch" aria-checked={hideFunctionCalls} onclick={toggleHideFunctionCalls}>
-                          <span class="settings-row-copy"><span>{t('index.hide_tool_calls')}</span><small>{t('index.hide_tool_calls_hint')}</small></span>
-                          <span class="index-switch-track" aria-hidden="true"><span class="index-switch-thumb"></span></span>
+                      <button class="group grid min-h-14 w-full min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-5 rounded-none border-t border-divider bg-transparent px-0 py-2.5 text-left text-base font-medium text-foreground transition-colors duration-150 last:pb-4" type="button" role="switch" aria-checked={hideFunctionCalls} onclick={toggleHideFunctionCalls}>
+                          <span class="flex min-w-0 flex-col gap-1"><span>{t('index.hide_tool_calls')}</span><small class="text-sm leading-[1.45] text-secondary-foreground">{t('index.hide_tool_calls_hint')}</small></span>
+                          <span class={cn('relative h-5 w-[34px] shrink-0 rounded-full transition-colors duration-150', hideFunctionCalls ? 'bg-primary' : 'bg-muted-foreground/28 group-hover:bg-secondary-foreground/40')} aria-hidden="true"><span class={cn('absolute top-[3px] left-[3px] size-3.5 rounded-full bg-white shadow-sm transition-transform duration-150', hideFunctionCalls && 'translate-x-[14px]')}></span></span>
                       </button>
-                      <button class="index-switch-btn" class:active={showSessionIds} type="button" role="switch" aria-checked={showSessionIds} onclick={toggleShowSessionIds}>
-                          <span class="settings-row-copy"><span>{t('index.show_session_ids')}</span><small>{t('index.show_session_ids_hint')}</small></span>
-                          <span class="index-switch-track" aria-hidden="true"><span class="index-switch-thumb"></span></span>
+                      <button class="group grid min-h-14 w-full min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-5 rounded-none border-t border-divider bg-transparent px-0 py-2.5 text-left text-base font-medium text-foreground transition-colors duration-150 last:pb-4" type="button" role="switch" aria-checked={showSessionIds} onclick={toggleShowSessionIds}>
+                          <span class="flex min-w-0 flex-col gap-1"><span>{t('index.show_session_ids')}</span><small class="text-sm leading-[1.45] text-secondary-foreground">{t('index.show_session_ids_hint')}</small></span>
+                          <span class={cn('relative h-5 w-[34px] shrink-0 rounded-full transition-colors duration-150', showSessionIds ? 'bg-primary' : 'bg-muted-foreground/28 group-hover:bg-secondary-foreground/40')} aria-hidden="true"><span class={cn('absolute top-[3px] left-[3px] size-3.5 rounded-full bg-white shadow-sm transition-transform duration-150', showSessionIds && 'translate-x-[14px]')}></span></span>
                       </button>
                   </section>
               </div>
           {:else if indexModalTab === 'overview'}
-              <div class="settings-scroll-area index-modal-summary">
-                  <div class="index-summary-card">
-                      <span class="index-summary-label">{t('index.database')}</span>
-                      <span class="index-summary-value">{searchIndexStatus?.dbPath || t('common.unavailable')}</span>
+              <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-4 pb-3 [scrollbar-gutter:stable] [&>*]:shrink-0">
+                  <div class="flex min-w-0 flex-col gap-2 border border-divider bg-muted p-3">
+                      <span class="text-xs text-secondary-foreground">{t('index.database')}</span>
+                      <span class="text-foreground [overflow-wrap:anywhere]">{searchIndexStatus?.dbPath || t('common.unavailable')}</span>
                   </div>
-                  <div class="index-summary-grid">
-                      <div class="index-summary-card">
-                          <span class="index-summary-label">{t('index.projects')}</span>
-                          <strong>{searchIndexStatus?.projectsCount ?? 0}</strong>
+                  <div class="grid grid-cols-4 gap-0 overflow-hidden rounded-sm border border-divider bg-muted max-[900px]:grid-cols-2 max-sm:grid-cols-2 [&>*+*]:border-l [&>*+*]:border-divider">
+                      <div class="relative flex min-w-0 flex-col gap-2 bg-muted p-3">
+                          <span class="text-xs text-secondary-foreground">{t('index.projects')}</span>
+                          <strong class="text-lg font-medium tabular-nums text-foreground">{searchIndexStatus?.projectsCount ?? 0}</strong>
                       </div>
-                      <div class="index-summary-card">
-                          <span class="index-summary-label">{t('index.sessions')}</span>
-                          <strong>{searchIndexStatus?.sessionsCount ?? 0}</strong>
+                      <div class="relative flex min-w-0 flex-col gap-2 bg-muted p-3">
+                          <span class="text-xs text-secondary-foreground">{t('index.sessions')}</span>
+                          <strong class="text-lg font-medium tabular-nums text-foreground">{searchIndexStatus?.sessionsCount ?? 0}</strong>
                       </div>
-                      <div class="index-summary-card">
-                          <span class="index-summary-label">{t('index.messages')}</span>
-                          <strong>{searchIndexStatus?.messagesCount ?? 0}</strong>
+                      <div class="relative flex min-w-0 flex-col gap-2 bg-muted p-3">
+                          <span class="text-xs text-secondary-foreground">{t('index.messages')}</span>
+                          <strong class="text-lg font-medium tabular-nums text-foreground">{searchIndexStatus?.messagesCount ?? 0}</strong>
                       </div>
-                      <div class="index-summary-card">
-                          <span class="index-summary-label">{t('index.database_size')}</span>
-                          <strong>{formatBytes(searchIndexStatus?.dbSizeBytes)}</strong>
+                      <div class="relative flex min-w-0 flex-col gap-2 bg-muted p-3">
+                          <span class="text-xs text-secondary-foreground">{t('index.database_size')}</span>
+                          <strong class="text-lg font-medium tabular-nums text-foreground">{formatBytes(searchIndexStatus?.dbSizeBytes)}</strong>
                       </div>
                   </div>
-                  <section class="index-health-card" aria-label={t('index.sync_status')}>
-                      <div class="index-health-status">
-                          <span class="index-summary-label">{t('index.sync_status')}</span>
-                          <strong>{indexSyncText}</strong>
+                  <section class="rounded-sm border border-divider bg-transparent p-3" aria-label={t('index.sync_status')}>
+                      <div class="flex items-center justify-between gap-4">
+                          <span class="text-xs text-secondary-foreground">{t('index.sync_status')}</span>
+                          <strong class="text-lg font-medium tabular-nums">{indexSyncText}</strong>
                       </div>
                       {#if searchIndexSyncInfo?.message}
-                          <p class="index-summary-subtle">{resolveMessage(searchIndexSyncInfo.message)}</p>
+                          <p class="mt-2 text-sm text-secondary-foreground">{resolveMessage(searchIndexSyncInfo.message)}</p>
                       {/if}
-                      <dl class="index-health-details">
+                      <dl class="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 border-t border-divider pt-3 max-sm:grid-cols-1 [&>div]:flex [&>div]:min-w-0 [&>div]:flex-col [&>div]:gap-1 [&_dt]:text-sm [&_dt]:text-secondary-foreground [&_dd]:text-base [&_dd]:tabular-nums">
                           <div><dt>{t('index.last_indexed')}</dt><dd>{formatIndexDateTime(searchIndexStatus?.lastIndexedAt)}</dd></div>
                           <div><dt>{t('index.last_success')}</dt><dd>{formatIndexDateTime(searchIndexStatus?.lastSuccessfulSyncAt)}</dd></div>
                           <div><dt>{t('index.last_error')}</dt><dd>{formatIndexDateTime(searchIndexStatus?.lastErrorAt)}</dd></div>
@@ -3822,96 +3863,96 @@
                       </dl>
                   </section>
                   {#if searchIndexStatus?.sources?.length}
-                      <div class="index-source-grid">
+                      <div class="grid grid-cols-3 gap-2 max-[900px]:grid-cols-2 max-sm:grid-cols-1">
                           {#each groupedIndexSourceStats() as source, index}
                               {#if index === primaryIndexSourceStats().length && otherIndexSourceStats().length > 0}
                                   <button
-                                      class="provider-group-toggle"
-                                      class:expanded={isOtherIndexSourcesExpanded}
+                                      class="col-span-full flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-border bg-muted/72 px-3 text-xs font-semibold text-muted-foreground hover:bg-hover hover:text-secondary-foreground"
                                       type="button"
                                       aria-expanded={isOtherIndexSourcesExpanded}
                                       onclick={() => isOtherIndexSourcesExpanded = !isOtherIndexSourcesExpanded}
                                   >
                                       <span>{t('common.other_count', { count: otherIndexSourceStats().length })}</span>
-                                      <span class="dropdown-arrow" aria-hidden="true"><ChevronDown size={16} /></span>
+                                      <span class={cn('shrink-0 transition-transform duration-200', isOtherIndexSourcesExpanded && 'rotate-180')} aria-hidden="true"><ChevronDown size={16} /></span>
                                   </button>
                               {/if}
                               {#if index < primaryIndexSourceStats().length || isOtherIndexSourcesExpanded}
-                                  <div class="index-source-card">
-                                      <div class="index-source-head">
-                                          <strong>{providerDisplayName(source.providerId)}</strong>
-                                          <span>{t('common.count.sessions', { count: source.sessionsCount })}</span>
+                                  <div class="flex flex-col gap-2 rounded-sm border border-divider bg-muted p-3">
+                                      <div class="flex items-center justify-between gap-2">
+                                          <strong class="text-lg font-medium text-foreground">{providerDisplayName(source.providerId)}</strong>
+                                          <span class="text-sm text-secondary-foreground">{t('common.count.sessions', { count: source.sessionsCount })}</span>
                                       </div>
-                                      <div class="index-source-metrics">
-                                          <span>{t('common.count.projects', { count: source.projectsCount })}</span>
-                                          <span>{t('common.count.messages', { count: source.messagesCount })}</span>
+                                      <div class="flex items-center justify-between gap-2">
+                                          <span class="text-sm text-secondary-foreground">{t('common.count.projects', { count: source.projectsCount })}</span>
+                                          <span class="text-sm text-secondary-foreground">{t('common.count.messages', { count: source.messagesCount })}</span>
                                       </div>
                                   </div>
                               {/if}
                           {/each}
                       </div>
                   {/if}
-                  <div class="index-status-actions">
-                      <button class="index-action-btn" type="button" onclick={() => runSearchIndexAction('refresh')} disabled={isIndexActionRunning}>
+                  <div class="flex flex-wrap gap-2">
+                      <button class="min-h-8 cursor-pointer rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60" type="button" onclick={() => runSearchIndexAction('refresh')} disabled={isIndexActionRunning}>
                           {t('actions.sync')}
                       </button>
-                      <button class="index-action-btn" type="button" onclick={() => runSearchIndexAction('rebuild')} disabled={isIndexActionRunning}>
+                      <button class="min-h-8 cursor-pointer rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60" type="button" onclick={() => runSearchIndexAction('rebuild')} disabled={isIndexActionRunning}>
                           {t('actions.rebuild')}
                       </button>
                   </div>
               </div>
           {:else if indexModalTab === 'providers'}
-              <div class="settings-scroll-area provider-path-section">
-                  <div class="provider-path-list">
+              <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-4 pb-3 [scrollbar-gutter:stable]">
+                  <div class="grid shrink-0 grid-cols-1 content-start gap-2 p-0">
                       {#if isProviderPathsLoading}
-                          <div class="index-library-empty">{t('index.loading_provider_paths')}</div>
+                          <div class="col-span-full rounded-md border border-dashed border-border bg-muted px-4 py-8 text-center text-muted-foreground">{t('index.loading_provider_paths')}</div>
                       {:else if providerPaths.length === 0}
-                          <div class="index-library-empty">{t('index.no_provider_paths')}</div>
+                          <div class="col-span-full rounded-md border border-dashed border-border bg-muted px-4 py-8 text-center text-muted-foreground">{t('index.no_provider_paths')}</div>
                       {:else}
                           {#each groupedProviderPaths() as provider, index}
                               {#if index === primaryProviderPaths().length && otherProviderPaths().length > 0}
                                   <button
-                                      class="provider-group-toggle provider-path-group-toggle"
-                                      class:expanded={isOtherProviderPathsExpanded}
+                                      class={cn('col-span-full flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-border bg-muted/72 px-3 text-xs font-semibold text-muted-foreground hover:bg-hover hover:text-secondary-foreground')}
                                       type="button"
                                       aria-expanded={isOtherProviderPathsExpanded}
                                       onclick={() => isOtherProviderPathsExpanded = !isOtherProviderPathsExpanded}
                                   >
                                       <span>{t('common.other_count', { count: otherProviderPaths().length })}</span>
-                                      <span class="dropdown-arrow" aria-hidden="true"><ChevronDown size={16} /></span>
+                                      <span class={cn('shrink-0 transition-transform duration-200', isOtherProviderPathsExpanded && 'rotate-180')} aria-hidden="true"><ChevronDown size={16} /></span>
                                   </button>
                               {/if}
                               <div
-                                  class="provider-path-card"
-                                  class:provider-path-card-other-hidden={(!provider.exists || !provider.readable) && !isOtherProviderPathsExpanded}
+                                  class={cn('flex flex-col gap-2 rounded-sm border border-divider bg-muted p-3', (!provider.exists || !provider.readable) && !isOtherProviderPathsExpanded && 'hidden')}
                               >
-                                  <div class="provider-path-head">
-                                      <div class="provider-path-title">
-                                          <strong>{providerDisplayName(provider.providerId)}</strong>
-                                          <img class="provider-path-logo" src={providerIconSrc(provider.providerId)} alt="" />
+                                  <div class="flex items-start justify-between gap-2 max-sm:flex-col max-sm:items-start">
+                                      <div class="flex min-w-0 flex-row items-center gap-2">
+                                          <strong class="text-lg leading-[1.3] font-medium text-foreground">{providerDisplayName(provider.providerId)}</strong>
+                                          <img class="order-first size-5 shrink-0 object-contain" src={providerIconSrc(provider.providerId)} alt="" />
                                       </div>
-                                      <div class="provider-path-badges">
-                                          <span class="provider-path-badge">{providerPathSourceLabel(provider.source)}</span>
+                                      <div class="flex flex-wrap items-center justify-end gap-2 max-sm:justify-start">
+                                          <span class="whitespace-nowrap rounded-full border border-border bg-transparent px-2 py-[3px] text-sm text-secondary-foreground">{providerPathSourceLabel(provider.source)}</span>
                                           <span
-                                              class="provider-path-badge"
-                                              class:ok={provider.exists && provider.readable}
-                                              class:warn={!provider.exists || !provider.readable}
+                                              class={cn(
+                                                  'whitespace-nowrap rounded-full border border-transparent px-2 py-[3px] text-sm',
+                                                  provider.exists && provider.readable
+                                                      ? 'bg-accent-green/6 text-accent-green'
+                                                      : 'bg-accent-red/6 text-accent-red'
+                                              )}
                                           >
                                               {provider.exists && provider.readable ? t('index.path_readable') : t('index.path_unavailable')}
                                           </span>
                                       </div>
                                   </div>
-                                  <div class="provider-path-control-row">
+                                  <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 max-sm:grid-cols-1">
                                       <input
-                                          class="provider-path-input"
+                                          class="min-h-9 w-full min-w-0 rounded-sm border border-border bg-muted px-3 text-base text-foreground outline-none focus:border-accent-blue focus:ring-[3px] focus:ring-accent-blue/16 disabled:cursor-not-allowed disabled:opacity-72"
                                           aria-label={t('index.provider_path')}
                                           value={providerPathDrafts[provider.providerId] ?? provider.path}
                                           disabled={provider.source === 'env' || providerPathSaving === provider.providerId}
                                           oninput={(event) => updateProviderPathDraft(provider.providerId, (event.currentTarget as HTMLInputElement).value)}
                                       />
-                                      <div class="provider-path-actions">
+                                      <div class="flex items-center justify-end gap-1 max-sm:justify-start">
                                           <button
-                                              class="index-action-btn provider-path-action"
+                                              class="inline-flex size-8 min-h-8 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
                                               type="button"
                                               title={t('actions.copy_path')}
                                               aria-label={t('actions.copy_path')}
@@ -3921,7 +3962,7 @@
                                           </button>
                                           {#if !isWebMode}
                                               <button
-                                                  class="index-action-btn provider-path-action"
+                                                  class="inline-flex size-8 min-h-8 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
                                                   type="button"
                                                   title={fileManagerOpenLabel()}
                                                   aria-label={fileManagerOpenLabel()}
@@ -3931,7 +3972,7 @@
                                                   <FolderOpen size={16} />
                                               </button>
                                               <button
-                                                  class="index-action-btn provider-path-action"
+                                                  class="inline-flex size-8 min-h-8 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
                                                   type="button"
                                                   title={providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.choose_folder')}
                                                   aria-label={providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.choose_folder')}
@@ -3942,17 +3983,17 @@
                                               </button>
                                           {/if}
                                           <button
-                                              class="index-action-btn provider-path-action"
+                                              class="inline-flex size-8 min-h-8 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
                                               type="button"
                                               title={providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.save')}
                                               aria-label={providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.save')}
                                               onclick={() => void saveProviderPath(provider.providerId)}
                                               disabled={provider.source === 'env' || providerPathSaving === provider.providerId}
                                           >
-                                              {#if providerPathSaving === provider.providerId}<LoaderCircle class="spinner-small" size={16} />{:else}<Save size={16} />{/if}
+                                              {#if providerPathSaving === provider.providerId}<LoaderCircle class="animate-spin" size={16} />{:else}<Save size={16} />{/if}
                                           </button>
                                           <button
-                                              class="index-action-btn provider-path-action"
+                                              class="inline-flex size-8 min-h-8 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
                                               type="button"
                                               title={t('actions.reset')}
                                               aria-label={t('actions.reset')}
@@ -3969,40 +4010,40 @@
                   </div>
               </div>
           {:else if indexModalTab === 'about'}
-              <div class="settings-scroll-area about-tab-section">
-                  <div class="about-section">
-                      <div class="about-version-row">
-                          <span>{t('about.current_version')}</span>
-                          <strong>v{appVersionInfo?.version ?? APP_VERSION}</strong>
+              <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-4 pb-3 [scrollbar-gutter:stable]">
+                  <div class="flex flex-col gap-3 rounded-sm bg-muted p-4">
+                      <div class="flex items-center justify-between gap-3 max-sm:flex-col max-sm:items-start">
+                          <span class="text-base text-secondary-foreground">{t('about.current_version')}</span>
+                          <strong class="text-3xl text-foreground">v{appVersionInfo?.version ?? APP_VERSION}</strong>
                       </div>
-                      <div class="about-meta-grid">
-                          <div>
-                              <span>{t('about.runtime')}</span>
-                              <strong>{appVersionInfo?.runtime ?? (isWebMode ? 'web' : 'desktop')}</strong>
+                      <div class="grid grid-cols-3 gap-4 max-sm:grid-cols-1">
+                          <div class="flex min-w-0 flex-col gap-2">
+                              <span class="text-base text-secondary-foreground">{t('about.runtime')}</span>
+                              <strong class="truncate text-lg text-foreground">{appVersionInfo?.runtime ?? (isWebMode ? 'web' : 'desktop')}</strong>
                           </div>
-                          <div>
-                              <span>{t('about.platform')}</span>
-                              <strong>{appVersionInfo?.platform ?? document.documentElement.dataset.platform ?? 'unknown'}</strong>
+                          <div class="flex min-w-0 flex-col gap-2">
+                              <span class="text-base text-secondary-foreground">{t('about.platform')}</span>
+                              <strong class="truncate text-lg text-foreground">{appVersionInfo?.platform ?? document.documentElement.dataset.platform ?? 'unknown'}</strong>
                           </div>
-                          <div>
-                              <span>{t('about.channel')}</span>
-                              <strong>{appVersionInfo?.updateChannel ?? (isWebMode ? 'docker-image' : 'desktop-release')}</strong>
+                          <div class="flex min-w-0 flex-col gap-2">
+                              <span class="text-base text-secondary-foreground">{t('about.channel')}</span>
+                              <strong class="truncate text-lg text-foreground">{appVersionInfo?.updateChannel ?? (isWebMode ? 'docker-image' : 'desktop-release')}</strong>
                           </div>
                       </div>
                   </div>
 
-                  <div class="about-section">
-                      <div class="about-update-head">
+                  <div class="flex flex-col gap-3 rounded-sm bg-muted p-4">
+                      <div class="flex items-center justify-between gap-3 max-sm:flex-col max-sm:items-start">
                           <div>
-                              <h4>{t('about.updates')}</h4>
+                              <h4 class="text-xl text-foreground">{t('about.updates')}</h4>
                               {#if latestRelease}
-                                  <p>{t('about.latest_version')}: {latestRelease.tagName}</p>
+                                  <p class="text-base text-secondary-foreground">{t('about.latest_version')}: {latestRelease.tagName}</p>
                               {:else}
-                                  <p>{isWebMode ? t('about.web_update_hint') : t('about.update_hint')}</p>
+                                  <p class="text-base text-secondary-foreground">{isWebMode ? t('about.web_update_hint') : t('about.update_hint')}</p>
                               {/if}
                           </div>
                           <button
-                              class="index-action-btn"
+                              class="min-h-8 cursor-pointer rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
                               type="button"
                               onclick={() => void checkForUpdates()}
                               disabled={updateStatus === 'checking' || updateStatus === 'updating' || updateStatus === 'restarting'}
@@ -4012,52 +4053,52 @@
                       </div>
 
                       {#if updateStatus === 'available' && latestRelease}
-                          <div class="about-update-callout">
+                          <div class="flex flex-col gap-2 rounded-sm border border-accent-blue/24 bg-accent-blue/10 p-4">
                               <strong>{isWebMode ? t('about.web_update_ready') : t('about.update_available', { version: latestRelease.tagName })}</strong>
-                              <p>{isWebMode ? t('about.web_update_guidance') : t('about.desktop_update_guidance')}</p>
-                              <div class="about-update-actions">
+                              <p class="text-base leading-[1.5] text-secondary-foreground">{isWebMode ? t('about.web_update_guidance') : t('about.desktop_update_guidance')}</p>
+                              <div class="flex flex-wrap items-center gap-2">
                                   {#if isWebMode}
-                                      <button class="index-action-btn" type="button" onclick={() => void copyWebUpdateCommand()}>
+                                      <button class="min-h-8 cursor-pointer rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60" type="button" onclick={() => void copyWebUpdateCommand()}>
                                           {t('about.copy_update_command')}
                                       </button>
                                   {/if}
-                                  <a class="index-action-btn about-link-btn" href={latestRelease.url} target="_blank" rel="noreferrer">
+                                  <a class="inline-flex min-h-8 items-center rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground no-underline transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground" href={latestRelease.url} target="_blank" rel="noreferrer">
                                       {t('about.open_release')}
                                   </a>
                               </div>
                           </div>
                       {:else if updateStatus === 'unknown' && webUpdateInfo}
-                          <div class="about-update-callout">
+                          <div class="flex flex-col gap-2 rounded-sm border border-accent-blue/24 bg-accent-blue/10 p-4">
                               <strong>{t('about.web_latest_checked')}</strong>
-                              <p>{t('about.web_update_unknown_guidance')}</p>
-                              <div class="about-update-actions">
-                                  <button class="index-action-btn" type="button" onclick={() => void copyWebUpdateCommand()}>
+                              <p class="text-base leading-[1.5] text-secondary-foreground">{t('about.web_update_unknown_guidance')}</p>
+                              <div class="flex flex-wrap items-center gap-2">
+                                  <button class="min-h-8 cursor-pointer rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60" type="button" onclick={() => void copyWebUpdateCommand()}>
                                       {t('about.copy_update_command')}
                                   </button>
-                                  <a class="index-action-btn about-link-btn" href={webUpdateInfo.releaseUrl} target="_blank" rel="noreferrer">
+                                  <a class="inline-flex min-h-8 items-center rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground no-underline transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground" href={webUpdateInfo.releaseUrl} target="_blank" rel="noreferrer">
                                       {t('about.open_release')}
                                   </a>
                               </div>
                           </div>
                       {:else if updateStatus === 'updating' || updateStatus === 'restarting'}
-                          <div class="about-update-callout">
+                          <div class="flex flex-col gap-2 rounded-sm border border-accent-blue/24 bg-accent-blue/10 p-4">
                               <strong>{updateStatus === 'restarting' ? t('about.restarting') : t('about.updating')}</strong>
                               {#if getUpdateProgressText()}
-                                  <p>{getUpdateProgressText()}</p>
+                                  <p class="text-base leading-[1.5] text-secondary-foreground">{getUpdateProgressText()}</p>
                               {/if}
                           </div>
                       {:else if updateStatus === 'current'}
-                          <div class="about-update-callout ok">
+                          <div class="flex flex-col gap-2 rounded-sm border border-accent-green/26 bg-accent-green/10 p-4">
                               <strong>{t('about.up_to_date')}</strong>
                           </div>
                       {:else if updateStatus === 'error'}
-                          <div class="about-update-callout warn">
+                          <div class="flex flex-col gap-2 rounded-sm border border-accent-red/28 bg-accent-red/10 p-4">
                               <strong>{t('about.check_failed')}</strong>
                               {#if updateError}
-                                  <p>{resolveMessage(updateError)}</p>
+                                  <p class="text-base leading-[1.5] text-secondary-foreground">{resolveMessage(updateError)}</p>
                               {/if}
-                              <div class="about-update-actions">
-                                  <a class="index-action-btn about-link-btn" href="https://github.com/occva/acliv/releases/latest" target="_blank" rel="noreferrer">
+                              <div class="flex flex-wrap items-center gap-2">
+                                  <a class="inline-flex min-h-8 items-center rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground no-underline transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground" href="https://github.com/occva/acliv/releases/latest" target="_blank" rel="noreferrer">
                                       {t('about.open_release')}
                                   </a>
                               </div>
@@ -4066,25 +4107,23 @@
                   </div>
               </div>
           {:else}
-              <div class="index-library-section">
-                  <div class="index-library-filters">
-                      <div class="index-filter-field">
+              <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+                  <div class="grid shrink-0 grid-cols-2 gap-3 px-4 pb-1 max-sm:grid-cols-1">
+                      <div class="flex flex-row items-center gap-2 whitespace-nowrap text-sm text-secondary-foreground max-sm:w-full">
                           <span>{t('common.provider')}</span>
-                          <div class="filter-dropdown">
+                          <div class="relative min-w-0 flex-1 max-sm:w-full max-sm:flex-none max-sm:basis-auto">
                               <button
-                                  class="source-toggle filter-dropdown-toggle"
-                                  class:active={isIndexProviderDropdownOpen}
+                                  class={cn('flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-background px-3 text-left text-sm font-semibold text-foreground shadow-none transition-colors duration-150 hover:border-border-light hover:bg-hover', isIndexProviderDropdownOpen && 'border-accent-blue ring-[3px] ring-accent-blue/16')}
                                   type="button"
                                   onclick={toggleIndexProviderDropdown}
                                   aria-expanded={isIndexProviderDropdownOpen}
                               >
-                                  <span class="source-title filter-dropdown-title">{indexProviderFilterLabel()}</span>
-                                  <span class="dropdown-arrow"><ChevronDown size={16} /></span>
+                                  <span class="min-w-0 flex-1 truncate tracking-normal">{indexProviderFilterLabel()}</span>
+                                  <span class={cn('shrink-0 transition-transform duration-200', isIndexProviderDropdownOpen && 'rotate-180')}><ChevronDown size={16} /></span>
                               </button>
-                              <div class="source-dropdown filter-dropdown-menu" class:show={isIndexProviderDropdownOpen}>
+                              <div class={cn('absolute top-[calc(100%+4px)] left-0 right-0 z-[140] max-h-[216px] flex-col overflow-y-auto rounded-md border border-border bg-background p-1 shadow-md', isIndexProviderDropdownOpen ? 'flex' : 'hidden')}>
                                   <button
-                                      class="source-item"
-                                      class:selected={indexLibraryProviderFilter === 'all'}
+                                      class={cn('min-h-9 w-full cursor-pointer truncate rounded-sm border-none px-3 text-left text-base transition-colors duration-150', indexLibraryProviderFilter === 'all' ? 'bg-primary text-primary-foreground' : 'bg-transparent text-foreground hover:bg-hover')}
                                       type="button"
                                       onclick={(event) => void chooseIndexProviderFilter('all', event)}
                                   >
@@ -4092,8 +4131,7 @@
                                   </button>
                                   {#each indexedProviderOptions() as source}
                                       <button
-                                          class="source-item"
-                                          class:selected={indexLibraryProviderFilter === source}
+                                          class={cn('min-h-9 w-full cursor-pointer truncate rounded-sm border-none px-3 text-left text-base transition-colors duration-150', indexLibraryProviderFilter === source ? 'bg-primary text-primary-foreground' : 'bg-transparent text-foreground hover:bg-hover')}
                                           type="button"
                                           onclick={(event) => void chooseIndexProviderFilter(source, event)}
                                       >
@@ -4103,23 +4141,21 @@
                               </div>
                           </div>
                       </div>
-                      <div class="index-filter-field">
+                      <div class="flex flex-row items-center gap-2 whitespace-nowrap text-sm text-secondary-foreground max-sm:w-full">
                           <span>{t('common.project')}</span>
-                          <div class="filter-dropdown">
+                          <div class="relative min-w-0 flex-1 max-sm:w-full max-sm:flex-none max-sm:basis-auto">
                               <button
-                                  class="source-toggle filter-dropdown-toggle"
-                                  class:active={isIndexProjectDropdownOpen}
+                                  class={cn('flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-background px-3 text-left text-sm font-semibold text-foreground shadow-none transition-colors duration-150 hover:border-border-light hover:bg-hover', isIndexProjectDropdownOpen && 'border-accent-blue ring-[3px] ring-accent-blue/16')}
                                   type="button"
                                   onclick={toggleIndexProjectDropdown}
                                   aria-expanded={isIndexProjectDropdownOpen}
                               >
-                                  <span class="source-title filter-dropdown-title">{indexProjectFilterLabel()}</span>
-                                  <span class="dropdown-arrow"><ChevronDown size={16} /></span>
+                                  <span class="min-w-0 flex-1 truncate tracking-normal">{indexProjectFilterLabel()}</span>
+                                  <span class={cn('shrink-0 transition-transform duration-200', isIndexProjectDropdownOpen && 'rotate-180')}><ChevronDown size={16} /></span>
                               </button>
-                              <div class="source-dropdown filter-dropdown-menu" class:show={isIndexProjectDropdownOpen}>
+                              <div class={cn('absolute top-[calc(100%+4px)] left-0 right-0 z-[140] max-h-[216px] flex-col overflow-y-auto rounded-md border border-border bg-background p-1 shadow-md', isIndexProjectDropdownOpen ? 'flex' : 'hidden')}>
                                   <button
-                                      class="source-item"
-                                      class:selected={indexLibraryProjectFilter === 'all'}
+                                      class={cn('min-h-9 w-full cursor-pointer truncate rounded-sm border-none px-3 text-left text-base transition-colors duration-150', indexLibraryProjectFilter === 'all' ? 'bg-primary text-primary-foreground' : 'bg-transparent text-foreground hover:bg-hover')}
                                       type="button"
                                       onclick={(event) => void chooseIndexProjectFilter('all', event)}
                                   >
@@ -4127,8 +4163,7 @@
                                   </button>
                                   {#each indexProjectOptions as project}
                                       <button
-                                          class="source-item"
-                                          class:selected={indexLibraryProjectFilter === project.project}
+                                          class={cn('min-h-9 w-full cursor-pointer truncate rounded-sm border-none px-3 text-left text-base transition-colors duration-150', indexLibraryProjectFilter === project.project ? 'bg-primary text-primary-foreground' : 'bg-transparent text-foreground hover:bg-hover')}
                                           type="button"
                                           title={project.project}
                                           onclick={(event) => void chooseIndexProjectFilter(project.project, event)}
@@ -4141,26 +4176,26 @@
                       </div>
                   </div>
 
-                  <div class="settings-scroll-area index-library-list">
+                  <div class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-contain px-4 pb-2 [scrollbar-gutter:stable]">
                       {#if isIndexLibraryLoading}
-                          <div class="index-library-empty">{t('index.loading_sessions')}</div>
+                          <div class="col-span-full rounded-md border border-dashed border-border bg-muted px-4 py-8 text-center text-muted-foreground">{t('index.loading_sessions')}</div>
                       {:else if indexLibraryItems.length === 0}
-                          <div class="index-library-empty">{t('index.no_sessions')}</div>
+                          <div class="col-span-full rounded-md border border-dashed border-border bg-muted px-4 py-8 text-center text-muted-foreground">{t('index.no_sessions')}</div>
                       {:else}
                           {#each indexLibraryItems as item}
-                              <button class="index-library-item" type="button" onclick={() => handleIndexSessionClick(item)}>
-                                  <div class="index-library-item-top">
-                                      <strong>{indexedSessionTitle(item)}</strong>
-                                      <span class="index-provider-pill">{providerDisplayName(item.providerId)}</span>
+                              <button class="flex w-full shrink-0 cursor-pointer flex-col gap-2 rounded-sm border border-divider bg-muted p-3 text-left text-inherit transition-colors duration-150 hover:border-border hover:bg-hover" type="button" onclick={() => handleIndexSessionClick(item)}>
+                                  <div class="flex items-center justify-between gap-2 max-sm:flex-col max-sm:items-start">
+                                      <strong class="min-w-0 truncate text-base font-medium text-foreground">{indexedSessionTitle(item)}</strong>
+                                      <span class="inline-flex min-h-5 shrink-0 items-center rounded-full border border-transparent bg-muted px-2 text-xs font-medium text-secondary-foreground">{providerDisplayName(item.providerId)}</span>
                                   </div>
-                                  <div class="index-library-meta">
-                                      <span class="meta-item"><Folder size={12} /> {item.projectName || baseName(item.project) || item.project}</span>
-                                      {#if item.providerId === 'hermes' && item.summary}<span class="meta-item">{item.summary}</span>{/if}
-                                      <span class="meta-item"><MessageSquare size={12} /> {t('common.count.messages', { count: item.messageCount })}</span>
-                                      <span class="meta-item"><Clock size={12} /> {formatTimestamp(item.lastActiveAt ?? item.createdAt)}</span>
+                                  <div class="flex flex-wrap items-center gap-2">
+                                      <span class="inline-flex max-w-full items-center gap-1 whitespace-nowrap last:text-muted-foreground"><Folder size={12} /> {item.projectName || baseName(item.project) || item.project}</span>
+                                      {#if item.providerId === 'hermes' && item.summary}<span class="inline-flex max-w-full items-center gap-1 whitespace-nowrap last:text-muted-foreground">{item.summary}</span>{/if}
+                                      <span class="inline-flex max-w-full items-center gap-1 whitespace-nowrap last:text-muted-foreground"><MessageSquare size={12} /> {t('common.count.messages', { count: item.messageCount })}</span>
+                                      <span class="inline-flex max-w-full items-center gap-1 whitespace-nowrap last:text-muted-foreground"><Clock size={12} /> {formatTimestamp(item.lastActiveAt ?? item.createdAt)}</span>
                                   </div>
                                   {#if item.model}
-                                      <div class="index-library-extra">
+                                      <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                                           <span>{t('common.model')}: {item.model}</span>
                                       </div>
                                   {/if}
@@ -4169,11 +4204,11 @@
                       {/if}
                   </div>
 
-                  <div class="index-library-pagination">
-                      <span class="index-pagination-info">{indexPaginationText}</span>
-                      <div class="index-pagination-actions">
+                  <div class="flex shrink-0 items-center justify-between gap-3 border-t border-divider px-4 pt-2 pb-3">
+                      <span class="text-base text-secondary-foreground">{indexPaginationText}</span>
+                      <div class="flex items-center gap-2">
                           <button
-                              class="index-page-btn"
+                              class="inline-flex size-8 cursor-pointer items-center justify-center rounded-sm border border-border bg-muted p-0 text-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
                               type="button"
                               title={t('actions.previous')}
                               aria-label={t('actions.previous')}
@@ -4183,7 +4218,7 @@
                               <ChevronLeft size={16} />
                           </button>
                           <button
-                              class="index-page-btn"
+                              class="inline-flex size-8 cursor-pointer items-center justify-center rounded-sm border border-border bg-muted p-0 text-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
                               type="button"
                               title={t('actions.next')}
                               aria-label={t('actions.next')}
@@ -4203,42 +4238,37 @@
   </div>
 
   <div
-      class="confirm-modal"
-      class:active={!!deleteTarget}
+      class={cn('fixed inset-0 z-[2100] justify-center bg-overlay p-6 backdrop-blur-[6px]', deleteTarget ? 'flex items-center' : 'hidden')}
       role="button"
       tabindex="0"
       onclick={(e) => e.target === e.currentTarget && closeDeleteDialog()}
       onkeydown={(e) => e.key === 'Escape' && closeDeleteDialog()}
   >
-      <div class="confirm-card">
-          <div class="confirm-badge"><Trash2 size={16} /></div>
-          <h3>{t('detail.delete_confirm_title')}</h3>
-          <p>
+      <div class="w-full max-w-[420px] animate-modal rounded-xl border border-border bg-card p-5 shadow-lg">
+          <div class="mb-4 flex size-10 items-center justify-center rounded-full bg-accent-red/14 text-accent-red"><Trash2 size={16} /></div>
+          <h3 class="mb-2 text-3xl">{t('detail.delete_confirm_title')}</h3>
+          <p class="mb-4 leading-[1.6] text-secondary-foreground">
               {#if deleteTarget}
                   {t('detail.delete_confirm_body', { title: sessionTitle(deleteTarget) })}
               {/if}
           </p>
           {#if deleteTarget}
-              <div class="confirm-meta">
+              <div class="mb-5 flex flex-col gap-2 rounded-md border border-border bg-muted p-3 text-sm text-muted-foreground">
                   {#if showSessionIds}
                       <span>{t('common.id')}: {deleteTarget.sessionId}</span>
                   {/if}
                   <span>{t('common.provider')}: {deleteTarget.providerId}</span>
               </div>
           {/if}
-          <div class="confirm-actions">
-              <button class="btn-secondary" onclick={closeDeleteDialog} type="button" disabled={isDeleting}>
+          <div class="flex justify-end gap-2">
+              <button class="inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border border-border bg-muted px-3 text-base text-foreground transition-colors duration-150 hover:border-border-light hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60" onclick={closeDeleteDialog} type="button" disabled={isDeleting}>
                   {t('actions.cancel')}
               </button>
-              <button class="btn-danger" onclick={confirmDeleteSession} type="button" disabled={isDeleting}>
-                  <Trash2 size={14} /> {isDeleting ? t('actions.deleting') : t('actions.delete_session')}
+              <button class="inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border border-accent-red/30 bg-accent-red/12 px-3 text-base font-semibold leading-none text-accent-red transition-colors duration-150 enabled:hover:border-accent-red/44 enabled:hover:bg-accent-red/18 disabled:cursor-not-allowed disabled:opacity-60" onclick={confirmDeleteSession} type="button" disabled={isDeleting}>
+                  <Trash2 size={14} class="size-4" /> {isDeleting ? t('actions.deleting') : t('actions.delete_session')}
               </button>
           </div>
       </div>
   </div>
 </div>
 {/if}
-
-<style>
-  /* All styles come from public/css/style.css */
-</style>

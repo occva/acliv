@@ -22,8 +22,7 @@
 </script>
 
 <button
-  class="copy-btn"
-  class:copied
+  class="inline-flex min-h-[22px] items-center gap-1 rounded-xs border border-code-btn bg-transparent px-1.5 py-0.5 text-2xs leading-none text-code-foreground transition-colors duration-150 hover:border-accent-blue hover:bg-code-btn-hover light:bg-[rgba(0,0,0,0.03)] [&_svg]:size-[15px]"
   type="button"
   title={copied ? 'Copied' : 'Copy code'}
   aria-label={copied ? 'Copied' : 'Copy code'}
