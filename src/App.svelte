@@ -2800,6 +2800,10 @@
   }
 
   function handleGlobalKeydown(e: KeyboardEvent) {
+      if (document.querySelector('.mermaid-image-modal')) {
+          return;
+      }
+
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
           e.preventDefault();
           void openIndexModal();
@@ -3134,13 +3138,6 @@
       aria-hidden="true"
   ></div>
   <aside class="sidebar" style={`width: ${sidebarWidth}px`}>
-    <div class="sidebar-project-toolbar">
-        <button class="sidebar-search-trigger" id="openSearchBtn" onclick={openSearch} type="button" aria-keyshortcuts="Meta+K Control+K">
-            <span class="icon-inline" aria-hidden="true"><Search size={16} /></span>
-            <span class="sidebar-search-label">{t('search.placeholder')}</span>
-            <kbd class="sidebar-search-shortcut" aria-hidden="true">{document.documentElement.dataset.platform === 'macos' ? '⌘K' : 'Ctrl K'}</kbd>
-        </button>
-    </div>
     <div class="sidebar-content" id="projectsList">
         <div class="projects-list">
             {#each projects as project}
@@ -3625,6 +3622,18 @@
       </div>
   </div>
 </main>
+
+  <button
+      class="floating-search-trigger"
+      id="openSearchBtn"
+      onclick={openSearch}
+      type="button"
+      aria-keyshortcuts="Meta+K Control+K"
+      aria-label={t('search.placeholder')}
+      title={t('search.placeholder')}
+  >
+      <Search size={18} />
+  </button>
 
   <div class="search-modal" id="searchModal" 
        class:active={isSearchModalOpen} 

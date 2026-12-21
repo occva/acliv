@@ -15,6 +15,50 @@
   let container: HTMLDivElement | undefined;
   let mermaidApi: MermaidModule['default'] | null = null;
   let renderToken = 0;
+  let openedMermaidImageUrl = $state<string | null>(null);
+  let mermaidImageZoom = $state(1);
+  let mermaidImageViewport = $state<HTMLDivElement | undefined>(undefined);
+  let mermaidModalImage = $state<HTMLImageElement | undefined>(undefined);
+
+  function fitMermaidImage() {
+    if (!mermaidImageViewport || !mermaidModalImage?.naturalWidth || !mermaidModalImage.naturalHeight) {
+      mermaidImageZoom = 1;
+      return;
+    }
+
+    const width = mermaidImageViewport.clientWidth;
+    const heightAtFullWidth = width * mermaidModalImage.naturalHeight / mermaidModalImage.naturalWidth;
+    const heightRatio = heightAtFullWidth > 0 ? mermaidImageViewport.clientHeight / heightAtFullWidth : 1;
+    mermaidImageZoom = Math.max(0.5, Math.min(1, heightRatio || 1));
+  }
+
+  async function handleMermaidImageWheel(event: WheelEvent) {
+    if (!event.ctrlKey && !event.metaKey) {
+      return;
+    }
+
+    if (!mermaidImageViewport) {
+      return;
+    }
+
+    event.preventDefault();
+    const viewport = mermaidImageViewport;
+    const rect = viewport.getBoundingClientRect();
+    const pointerX = event.clientX - rect.left;
+    const pointerY = event.clientY - rect.top;
+    const contentX = viewport.scrollLeft + pointerX;
+    const contentY = viewport.scrollTop + pointerY;
+    const previousZoom = mermaidImageZoom;
+    const nextZoom = Math.min(3, Math.max(0.5, previousZoom * Math.exp(-event.deltaY * 0.01)));
+    if (nextZoom === previousZoom) {
+      return;
+    }
+
+    mermaidImageZoom = nextZoom;
+    await tick();
+    viewport.scrollLeft = contentX * nextZoom / previousZoom - pointerX;
+    viewport.scrollTop = contentY * nextZoom / previousZoom - pointerY;
+  }
 
   hljs.registerLanguage('powershell', powershell);
   hljs.registerLanguage('dos', dos);
@@ -148,8 +192,33 @@
         if (currentToken !== renderToken) {
           return;
         }
+        const imageUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
         node.innerHTML = svg;
         bindFunctions?.(node);
+
+        const diagram = node.querySelector<SVGElement>('svg');
+        if (!diagram) {
+          continue;
+        }
+        diagram.classList.add('mermaid-image');
+        diagram.setAttribute('role', 'button');
+        diagram.setAttribute('tabindex', '0');
+        diagram.setAttribute('aria-label', 'Open Mermaid diagram as image');
+        const openImage = (event: Event) => {
+          const target = event.target;
+          if (target instanceof Element && target.closest('a')) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          mermaidImageZoom = 1;
+          openedMermaidImageUrl = imageUrl;
+        };
+        diagram.addEventListener('click', openImage);
+        diagram.addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          openImage(event);
+        });
       } catch (error) {
         console.error('[Markdown] Mermaid render error:', error);
         node.innerHTML = `
@@ -194,14 +263,60 @@
     return () => {
       cancelled = true;
       renderToken++;
+      openedMermaidImageUrl = null;
       for (const button of copyButtons) void unmount(button);
     };
   });
 </script>
 
+<svelte:window onkeydown={(event) => {
+  if (!openedMermaidImageUrl) return;
+  event.stopPropagation();
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    openedMermaidImageUrl = null;
+  }
+}} />
+
 <div class="message-content" bind:this={container}>
   {@html htmlContent}
 </div>
+
+{#if openedMermaidImageUrl}
+  <div
+    class="mermaid-image-modal"
+    role="presentation"
+    onclick={(event) => {
+      event.stopPropagation();
+      if (event.target === event.currentTarget) openedMermaidImageUrl = null;
+    }}
+  >
+    <div class="mermaid-image-modal-dialog" role="dialog" aria-modal="true" aria-label="Mermaid diagram">
+      <button
+        class="mermaid-image-modal-close"
+        type="button"
+        aria-label="Close Mermaid diagram"
+        onclick={() => openedMermaidImageUrl = null}
+      >
+        ×
+      </button>
+      <div
+        class="mermaid-image-modal-viewport"
+        bind:this={mermaidImageViewport}
+        onwheel={handleMermaidImageWheel}
+      >
+        <img
+          bind:this={mermaidModalImage}
+          class="mermaid-image-modal-content"
+          src={openedMermaidImageUrl}
+          alt="Mermaid diagram enlarged"
+          style={`width: ${mermaidImageZoom * 100}%`}
+          onload={fitMermaidImage}
+        />
+      </div>
+    </div>
+  </div>
+{/if}
 
 <style>
   .message-content {
@@ -268,7 +383,71 @@
     background: var(--bg-primary);
   }
 
-  .message-content :global(.mermaid-diagram svg) {
+  .mermaid-image-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 3000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: color-mix(in srgb, #000 72%, transparent);
+  }
+
+  .mermaid-image-modal-dialog {
+    position: relative;
+    max-width: min(96vw, 1400px);
+    max-height: 92vh;
+    overflow: auto;
+    padding: 16px;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: var(--bg-primary);
+    box-shadow: 0 20px 60px color-mix(in srgb, #000 38%, transparent);
+  }
+
+  .mermaid-image-modal-viewport {
+    width: min(90vw, 1400px);
+    height: min(78vh, 820px);
+    overflow: auto;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    background: var(--bg-primary);
+    overscroll-behavior: contain;
+    cursor: grab;
+  }
+
+  .mermaid-image-modal-viewport:active {
+    cursor: grabbing;
+  }
+
+  .mermaid-image-modal-content {
+    display: block;
+    flex: 0 0 auto;
+    max-width: none;
+    height: auto;
+    background: var(--bg-primary);
+  }
+
+  .mermaid-image-modal-close {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 1;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .message-content :global(.mermaid-image) {
     display: block;
     max-width: 100%;
     height: auto;

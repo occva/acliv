@@ -2261,59 +2261,41 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
     z-index: 5;
 }
 
-.sidebar-project-toolbar {
-    flex-shrink: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    padding: var(--space-2) var(--space-2) var(--space-1);
-}
-
-.sidebar-search-trigger {
-    width: 100%;
-    height: var(--control-height);
-    min-width: 0;
-    display: flex;
+.floating-search-trigger {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    z-index: 1200;
+    width: 44px;
+    height: 44px;
+    display: inline-flex;
     align-items: center;
-    justify-content: flex-start;
-    gap: var(--space-2);
-    padding: 0 var(--space-3);
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--chrome-text) 4%, var(--sidebar-bg));
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 13px;
-    text-align: left;
-    cursor: pointer;
-    transition: background var(--duration-fast) ease, color var(--duration-fast) ease, border-color var(--duration-fast) ease;
-}
-
-.sidebar-search-trigger:hover {
-    background: color-mix(in srgb, var(--chrome-text) 7%, var(--sidebar-bg));
-    color: var(--text-secondary);
-    border-color: transparent;
-}
-
-.sidebar-search-label {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.sidebar-search-shortcut {
-    flex-shrink: 0;
-    padding: 1px 5px;
+    justify-content: center;
+    padding: 0;
     border: 1px solid var(--border-color);
-    border-radius: 5px;
-    color: var(--text-muted);
-    font: inherit;
-    font-size: 11px;
-    line-height: 18px;
+    border-radius: 50%;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-md);
+    cursor: pointer;
+    transition: background var(--duration-fast) ease, color var(--duration-fast) ease, border-color var(--duration-fast) ease, transform var(--duration-fast) ease;
 }
 
+.floating-search-trigger:hover {
+    background: var(--bg-hover);
+    border-color: var(--accent-blue);
+    transform: translateY(-1px);
+}
+
+.floating-search-trigger:focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 3px;
+}
+
+.floating-search-trigger > svg {
+    width: 18px;
+    height: 18px;
+}
 
 .view-header h2 {
     min-width: 0;
@@ -2801,8 +2783,7 @@ html[data-runtime="desktop"][data-platform="macos"] #listView {
 .action-btn > svg,
 .inline-icon-btn > svg,
 .btn-danger > svg,
-.btn-danger .icon-inline > svg,
-.sidebar-search-trigger .icon-inline > svg {
+.btn-danger .icon-inline > svg {
     width: 16px;
     height: 16px;
 }
