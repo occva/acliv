@@ -1,6 +1,6 @@
 [package]
 name = "acliv-web"
-version = "1.0.20"
+version = "1.0.21"
 description = "ACLIV - Web Server"
 authors = ["Your Name"]
 license = "MIT"

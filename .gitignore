@@ -43,8 +43,6 @@ src-tauri/icons/**
 !src-tauri/icons/icon.png
 !src-tauri/icons/icon.ico
 !src-tauri/icons/icon.icns
-!src-tauri/icons/AppIcon.icon/
-!src-tauri/icons/AppIcon.icon/**
 
 # Legacy Python (if any left)
 __pycache__/
