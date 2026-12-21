@@ -532,16 +532,15 @@ html[data-runtime="desktop"][data-platform="macos"] .message-content {
 }
 
 .message-content .mermaid-diagram {
-    max-height: min(60vh, 560px);
     padding: 12px;
-    overflow: auto;
-    overscroll-behavior: contain;
+    overflow: hidden;
     background: var(--background);
 }
 
 .message-content .mermaid-image {
     display: block;
     max-width: 100%;
+    max-height: min(60vh, 560px);
     height: auto;
     margin: 0 auto;
 }
