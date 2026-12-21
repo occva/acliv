@@ -211,7 +211,7 @@ jobs:
           ./scripts/assert-release-notes.sh "docs/releases/v${version}.md"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Prepare opaque macOS icon
+      - name: Prepare macOS icon
         run: bash scripts/prepare-macos-icon.sh
 
       - name: Verify updater signing secrets
