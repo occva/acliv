@@ -327,28 +327,30 @@ pub async fn get_app_version() -> Result<AppVersionInfo, String> {
 
 // ==================== 系统终端 / 文件管理器 ====================
 
-/// 在桌面系统终端中执行恢复命令。
+#[tauri::command]
+pub(crate) async fn resume_targets(
+    command: String,
+    sourcePath: Option<std::path::PathBuf>,
+) -> Result<Vec<&'static crate::terminal::Terminal>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::terminal::targets(&command, sourcePath.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn launch_session_terminal(
     command: String,
+    sourcePath: Option<std::path::PathBuf>,
     cwd: Option<String>,
-    terminalKind: Option<String>,
-) -> Result<bool, String> {
-    #[cfg(target_os = "windows")]
-    {
-        return launch_windows_terminal(&command, cwd.as_deref(), terminalKind.as_deref());
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        return launch_macos_terminal(&command, cwd.as_deref(), terminalKind.as_deref());
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let _ = (command, cwd, terminalKind);
-        Err("Terminal launch is only supported on Windows and macOS".to_string())
-    }
+    terminalKind: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::terminal::launch(&command, sourcePath.as_deref(), cwd.as_deref(), &terminalKind)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -367,60 +369,6 @@ pub async fn open_in_file_explorer(path: String) -> Result<bool, String> {
     {
         let _ = path;
         Err("File manager integration is only supported on Windows and macOS".to_string())
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn launch_windows_terminal(
-    command: &str,
-    cwd: Option<&str>,
-    terminal_kind: Option<&str>,
-) -> Result<bool, String> {
-    use std::process::Command;
-
-    match terminal_kind {
-        Some("powershell") => {
-            let shell_command = build_powershell_prompt_script(command);
-            let binary = resolve_powershell_binary();
-            let mut process = Command::new(binary);
-            process.args(["-NoExit", "-Command", &shell_command]);
-            apply_current_dir(&mut process, cwd);
-            process
-                .spawn()
-                .map_err(|e| format!("Failed to launch {binary}: {e}"))?;
-            Ok(true)
-        }
-        Some("cmd") => {
-            let mut process = Command::new("cmd.exe");
-            process.args(["/K", command]);
-            apply_current_dir(&mut process, cwd);
-            process
-                .spawn()
-                .map_err(|e| format!("Failed to launch cmd.exe: {e}"))?;
-            Ok(true)
-        }
-        Some(other) => Err(format!("Unsupported terminal kind: {other}")),
-        None => {
-            let mut wt = Command::new("wt.exe");
-            wt.arg("new-tab");
-            if let Some(dir) = cwd.filter(|dir| !dir.trim().is_empty()) {
-                wt.args(["--startingDirectory", dir]);
-            }
-            let wt = wt.args(["cmd.exe", "/K", command]).spawn();
-
-            if wt.is_ok() {
-                return Ok(true);
-            }
-
-            let mut process = Command::new("cmd.exe");
-            process.args(["/K", command]);
-            apply_current_dir(&mut process, cwd);
-            process
-                .spawn()
-                .map_err(|e| format!("Failed to launch terminal: {e}"))?;
-
-            Ok(true)
-        }
     }
 }
 
@@ -449,126 +397,6 @@ fn open_windows_file_explorer(path: &str) -> Result<bool, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn launch_macos_terminal(
-    command: &str,
-    cwd: Option<&str>,
-    terminal_kind: Option<&str>,
-) -> Result<bool, String> {
-    match terminal_kind {
-        None | Some("terminal") => launch_macos_terminal_app(command, cwd),
-        Some("iterm") | Some("iterm2") => launch_macos_iterm(command, cwd),
-        Some("ghostty") => launch_macos_ghostty(command, cwd),
-        Some(other) => return Err(format!("Unsupported terminal kind on macOS: {other}")),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn launch_macos_terminal_app(command: &str, cwd: Option<&str>) -> Result<bool, String> {
-    use std::process::Command;
-
-    let shell_command = build_macos_terminal_command(command, cwd)?;
-    let do_script = format!("do script {}", quote_applescript_string(&shell_command));
-
-    Command::new("osascript")
-        .args([
-            "-e",
-            "tell application \"Terminal\"",
-            "-e",
-            "activate",
-            "-e",
-            &do_script,
-            "-e",
-            "end tell",
-        ])
-        .spawn()
-        .map_err(|e| format!("Failed to launch Terminal: {e}"))?;
-
-    Ok(true)
-}
-
-#[cfg(target_os = "macos")]
-fn launch_macos_iterm(command: &str, cwd: Option<&str>) -> Result<bool, String> {
-    use std::process::Command;
-
-    let shell_command = build_macos_terminal_command(command, cwd)?;
-    let script = format!(
-        r#"set launcher_command to {}
-set was_running to application "iTerm" is running
-tell application "iTerm"
-    if was_running then
-        activate
-        if (count of windows) = 0 then
-            create window with default profile
-        else
-            tell current window
-                create tab with default profile
-            end tell
-        end if
-    else
-        activate
-        set waited to 0
-        repeat while (count of windows) = 0
-            delay 0.1
-            set waited to waited + 1
-            if waited >= 30 then exit repeat
-        end repeat
-        if (count of windows) = 0 then
-            create window with default profile
-        end if
-    end if
-    tell current session of current window
-        write text launcher_command
-    end tell
-end tell"#,
-        quote_applescript_string(&shell_command),
-    );
-
-    Command::new("osascript")
-        .arg("-e")
-        .arg(&script)
-        .spawn()
-        .map_err(|e| format!("Failed to launch iTerm: {e}"))?;
-
-    Ok(true)
-}
-
-#[cfg(target_os = "macos")]
-fn launch_macos_ghostty(command: &str, cwd: Option<&str>) -> Result<bool, String> {
-    use std::path::Path;
-    use std::process::Command;
-
-    let trimmed_command = command.trim();
-    if trimmed_command.is_empty() {
-        return Err("Command is required".to_string());
-    }
-
-    let mut process = Command::new("open");
-    process.args([
-        "-na",
-        "Ghostty",
-        "--args",
-        "--quit-after-last-window-closed=true",
-    ]);
-    if let Some(dir) = cwd.filter(|dir| !dir.trim().is_empty()) {
-        let target = Path::new(dir);
-        if !target.exists() {
-            return Err(format!("Working directory not found: {dir}"));
-        }
-        if !target.is_dir() {
-            return Err(format!("Working directory is not a directory: {dir}"));
-        }
-        process.arg(format!("--working-directory={dir}"));
-    }
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
-    process.args(["-e", &shell, "-l", "-c", trimmed_command]);
-    process
-        .spawn()
-        .map_err(|e| format!("Failed to launch Ghostty: {e}"))?;
-
-    Ok(true)
-}
-
-#[cfg(target_os = "macos")]
 fn open_macos_finder(path: &str) -> Result<bool, String> {
     use std::path::Path;
     use std::process::Command;
@@ -590,82 +418,4 @@ fn open_macos_finder(path: &str) -> Result<bool, String> {
         .map_err(|e| format!("Failed to open Finder: {e}"))?;
 
     Ok(true)
-}
-
-#[cfg(target_os = "macos")]
-fn build_macos_terminal_command(command: &str, cwd: Option<&str>) -> Result<String, String> {
-    use std::path::Path;
-
-    let trimmed_command = command.trim();
-    if trimmed_command.is_empty() {
-        return Err("Command is required".to_string());
-    }
-
-    if let Some(dir) = cwd.filter(|dir| !dir.trim().is_empty()) {
-        let target = Path::new(dir);
-        if !target.exists() {
-            return Err(format!("Working directory not found: {dir}"));
-        }
-        if !target.is_dir() {
-            return Err(format!("Working directory is not a directory: {dir}"));
-        }
-
-        Ok(format!(
-            "cd -- {} && {}",
-            shell_single_quote(dir),
-            trimmed_command
-        ))
-    } else {
-        Ok(trimmed_command.to_string())
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn shell_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
-}
-
-#[cfg(target_os = "macos")]
-fn quote_applescript_string(value: &str) -> String {
-    let escaped = value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace(['\r', '\n'], " ");
-    format!("\"{escaped}\"")
-}
-
-#[cfg(target_os = "windows")]
-fn apply_current_dir(command: &mut std::process::Command, cwd: Option<&str>) {
-    if let Some(dir) = cwd.filter(|dir| !dir.trim().is_empty()) {
-        command.current_dir(dir);
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn resolve_powershell_binary() -> &'static str {
-    if command_exists_on_path("pwsh.exe") {
-        "pwsh.exe"
-    } else {
-        "powershell.exe"
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn command_exists_on_path(executable: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(executable).is_file()))
-        .unwrap_or(false)
-}
-
-#[cfg(target_os = "windows")]
-fn build_powershell_prompt_script(command: &str) -> String {
-    let escaped_command = command.replace('\'', "''");
-    format!(
-        "$Host.UI.RawUI.WindowTitle = 'ACLIV - PowerShell'; \
-Write-Host ''; \
-Write-Host 'Resume command copied to clipboard.' -ForegroundColor Cyan; \
-Write-Host 'Paste and run this command:' -ForegroundColor Cyan; \
-Write-Host '{escaped_command}' -ForegroundColor Yellow; \
-Write-Host ''"
-    )
 }

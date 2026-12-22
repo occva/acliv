@@ -12,6 +12,7 @@ dependencies = [
  "jieba-rs",
  "log",
  "notify",
+ "plist",
  "rand 0.8.5",
  "regex",
  "rusqlite",

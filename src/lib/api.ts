@@ -226,7 +226,21 @@ interface ApiResponse<T> {
     code?: string;
 }
 
-export type TerminalKind = 'cmd' | 'powershell' | 'terminal' | 'iterm' | 'ghostty';
+export interface ResumeTarget {
+    id: string;
+    name: string;
+    icon: string | null;
+}
+
+interface ResumeRequest {
+    command: string;
+    sourcePath?: string;
+}
+
+interface LaunchRequest extends ResumeRequest {
+    cwd?: string | null;
+    terminalKind: string;
+}
 
 type ApiClientError = Error & {
     code?: string;
@@ -288,11 +302,8 @@ interface BackendAdapter {
     getAppVersion: () => Promise<AppVersionInfo>;
     getLatestRelease: () => Promise<LatestReleaseInfo>;
     checkAppUpdate: () => Promise<AppUpdateCheckInfo>;
-    launchTerminal: (
-        command: string,
-        cwd?: string | null,
-        terminalKind?: TerminalKind | null,
-    ) => Promise<boolean>;
+    resumeTargets: (request: ResumeRequest) => Promise<ResumeTarget[]>;
+    launchTerminal: (request: LaunchRequest) => Promise<void>;
     openInFileExplorer: (path: string) => Promise<boolean>;
 }
 
@@ -485,8 +496,9 @@ const tauriAdapter: BackendAdapter = {
     checkAppUpdate: async () => {
         throwLocalizedError('feature.web_only', 'Not supported in desktop mode');
     },
-    launchTerminal: (command, cwd, terminalKind) =>
-        invoke('launch_session_terminal', { command, cwd, terminalKind }),
+    resumeTargets: ({ command, sourcePath }) => invoke('resume_targets', { command, sourcePath }),
+    launchTerminal: ({ command, cwd, sourcePath, terminalKind }) =>
+        invoke('launch_session_terminal', { command, cwd, sourcePath, terminalKind }),
     openInFileExplorer: (path) =>
         invoke('open_in_file_explorer', { path }),
 };
@@ -576,6 +588,7 @@ const webAdapter: BackendAdapter = {
     getAppVersion: () => fetchPublicApi('/api/app/version', { method: 'GET' }),
     getLatestRelease: () => fetchLatestRelease(),
     checkAppUpdate: () => fetchPublicApi('/api/app/update-check', { method: 'GET' }),
+    resumeTargets: async () => [],
     launchTerminal: async () => {
         throwLocalizedError('feature.web_only', 'Not supported in web mode');
     },
@@ -704,16 +717,12 @@ export async function checkAppUpdate(): Promise<AppUpdateCheckInfo> {
     return getAdapter().checkAppUpdate();
 }
 
-/**
- * 在终端执行恢复命令（仅 Tauri 支持）
- * Web 模式会返回 not supported
- */
-export async function launchTerminal(
-    command: string,
-    cwd?: string | null,
-    terminalKind?: TerminalKind | null,
-): Promise<boolean> {
-    return getAdapter().launchTerminal(command, cwd, terminalKind);
+export function resumeTargets(request: ResumeRequest): Promise<ResumeTarget[]> {
+    return getAdapter().resumeTargets(request);
+}
+
+export function launchTerminal(request: LaunchRequest): Promise<void> {
+    return getAdapter().launchTerminal(request);
 }
 
 /** 在文件管理器中打开目录或定位文件（仅 Tauri 支持） */

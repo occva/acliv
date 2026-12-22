@@ -19,6 +19,7 @@ desktop = [
     "dep:tauri-plugin-process",
     "dep:tauri-plugin-updater",
     "dep:tauri-build",
+    "dep:plist",
 ]
 
 [[bin]]
@@ -62,3 +63,6 @@ rusqlite = { version = "0.37.0", features = ["bundled"] }
 notify = "6.1.1"
 zstd = "0.13"
 tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+plist = { version = "1", optional = true }

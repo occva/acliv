@@ -255,6 +255,14 @@
     @apply pointer-events-none absolute first:left-2 last:right-2;
 }
 
+.conversation-menu {
+    @apply absolute top-[calc(100%+4px)] z-20 flex min-w-[172px] flex-col gap-0.5 rounded-md border border-border bg-background p-1 shadow-md;
+}
+
+.conversation-menu button {
+    @apply flex min-h-8 cursor-pointer items-center gap-2 rounded-[6px] px-2 text-left text-base whitespace-nowrap text-foreground hover:bg-hover;
+}
+
 .settings-scope .text-xs {
     font-size: 12px;
     line-height: 1.45;

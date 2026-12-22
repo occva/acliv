@@ -8,6 +8,8 @@ mod search_index;
 #[cfg(feature = "desktop")]
 mod session_manager; // 新增
 #[cfg(feature = "desktop")]
+mod terminal;
+#[cfg(feature = "desktop")]
 mod watcher;
 
 #[cfg(feature = "desktop")]
@@ -20,6 +22,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            tauri::async_runtime::spawn_blocking(terminal::installed_terminals);
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -52,6 +55,7 @@ pub fn run() {
             get_session_messages,
             delete_session,
             get_app_version,
+            resume_targets,
             launch_session_terminal,
             open_in_file_explorer,
         ])

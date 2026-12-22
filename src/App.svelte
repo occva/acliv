@@ -157,6 +157,7 @@
   const PROCESS_DETAILS_STORAGE_KEY = 'acliv:show-process-details';
   const SIDEBAR_WIDTH_STORAGE_KEY = 'acliv:sidebar-width';
   const SIDEBAR_COLLAPSED_STORAGE_KEY = 'acliv:sidebar-collapsed';
+  const TERMINAL_STORAGE_KEY = 'acliv:resume-terminal';
   const SIDEBAR_DEFAULT_WIDTH = 288;
   const SIDEBAR_MIN_WIDTH = 220;
   const SIDEBAR_MAX_WIDTH = 420;
@@ -473,6 +474,9 @@
   let deleteTarget = $state<SessionMeta | null>(null);
   let isProjectMenuOpen = $state(false);
   let isTerminalMenuOpen = $state(false);
+  let resumeTargets = $state.raw<api.ResumeTarget[]>([]);
+  let isLaunchingTerminal = $state(false);
+  let terminalPreferences = $state.raw({ last: localStorage.getItem(TERMINAL_STORAGE_KEY) });
   let isConversationRefreshing = $state(false);
   let appVersionInfo = $state<api.AppVersionInfo | null>(null);
   let latestRelease = $state<api.LatestReleaseInfo | null>(null);
@@ -1580,50 +1584,38 @@
       return isMacDesktop ? keyMessage('toast.open_finder_failed') : keyMessage('toast.open_explorer_failed');
   }
 
-  function terminalOpenedMessage(kind: api.TerminalKind): UiMessage {
-      if (kind === 'cmd') return keyMessage('toast.opened_in_cmd');
-      if (kind === 'powershell') return keyMessage('toast.opened_in_powershell');
-      if (kind === 'iterm') return keyMessage('toast.opened_in_iterm');
-      if (kind === 'ghostty') return keyMessage('toast.opened_in_ghostty');
-      return keyMessage('toast.opened_in_terminal');
-  }
-
-  async function openResumeTerminal(kind: api.TerminalKind, event?: MouseEvent) {
-      event?.stopPropagation();
-      const target = currentConversation
-          ? getSessionById(currentConversation.session_id, currentConversation.source_type)
-          : null;
-      if (!target?.resumeCommand) return;
-
-      if (isWebMode) {
-          await copyText(target.resumeCommand, keyMessage('toast.resume_command_copied'));
-          return;
-      }
-
+  async function openResumeTerminal(target: api.ResumeTarget, remember = false) {
+      const session = selectedSession;
+      if (!session?.resumeCommand || isLaunchingTerminal) return;
+      isTerminalMenuOpen = false;
+      isLaunchingTerminal = true;
       try {
-          if (kind === 'powershell') {
-              try {
-                  await navigator.clipboard.writeText(target.resumeCommand);
-              } catch (copyError) {
-                  console.error('Copy failed before launching PowerShell:', copyError);
-              }
-          }
-          await api.launchTerminal(target.resumeCommand, target.cwd ?? target.projectDir, kind);
-          isTerminalMenuOpen = false;
-          showFeedback(terminalOpenedMessage(kind), 'success');
-      } catch (e) {
-          console.error('Launch terminal failed:', e);
-          showFeedback(keyMessage('toast.launch_terminal_failed'), 'error');
+          await api.launchTerminal({
+              command: session.resumeCommand,
+              sourcePath: session.sourcePath,
+              cwd: session.cwd ?? session.projectDir,
+              terminalKind: target.id,
+          });
+          if (remember) localStorage.setItem(`${TERMINAL_STORAGE_KEY}:${session.providerId}`, target.id);
+          localStorage.setItem(TERMINAL_STORAGE_KEY, target.id);
+          terminalPreferences = { last: target.id };
+          showFeedback(keyMessage('toast.opened_in', { app: target.name }));
+      } catch (error) {
+          showFeedback(uiMessageFromError(error, 'toast.launch_terminal_failed'), 'error');
+      } finally {
+          isLaunchingTerminal = false;
       }
   }
 
   function toggleTerminalMenu(event: MouseEvent) {
       event.stopPropagation();
+      isProjectMenuOpen = false;
       isTerminalMenuOpen = !isTerminalMenuOpen;
   }
 
   function toggleProjectMenu(event: MouseEvent) {
       event.stopPropagation();
+      isTerminalMenuOpen = false;
       isProjectMenuOpen = !isProjectMenuOpen;
   }
 
@@ -2210,6 +2202,7 @@
           }
           : null;
       isProjectMenuOpen = false;
+      isTerminalMenuOpen = false;
       currentView = 'detail';
 
       const routeMode = options.routeMode ?? (isWebMode ? 'push' : 'none');
@@ -3114,6 +3107,28 @@
           ? getSessionById(currentConversation.session_id, currentConversation.source_type)
           : null,
   );
+  const resumeCommand = $derived(selectedSession?.resumeCommand);
+  const resumeSource = $derived(selectedSession?.sourcePath);
+  $effect(() => {
+      const command = resumeCommand;
+      const sourcePath = resumeSource;
+      resumeTargets = [];
+      isTerminalMenuOpen = false;
+      if (isWebMode || !command || currentView !== 'detail') return;
+      let cancelled = false;
+      api.resumeTargets({ command, sourcePath }).then(targets => {
+          if (!cancelled) resumeTargets = targets;
+      }).catch(error => console.error('Failed to discover resume targets:', error));
+      return () => { cancelled = true; };
+  });
+  const defaultTerminal = $derived.by(() => {
+      if (!resumeTargets.length || !selectedSession) return null;
+      const { last } = terminalPreferences;
+      const preferred = localStorage.getItem(`${TERMINAL_STORAGE_KEY}:${selectedSession.providerId}`);
+      return resumeTargets.find(t => t.id === preferred)
+          ?? resumeTargets.find(t => t.id === last)
+          ?? resumeTargets[0];
+  });
   const indexSessionPreviewCount = $derived(indexLibraryItems.length);
   const indexLibraryPageCount = $derived(
       Math.max(1, Math.ceil(indexLibraryTotalCount / INDEX_LIBRARY_PAGE_SIZE)),
@@ -3432,97 +3447,128 @@
             {/if}
         </div>
         <div
-            class="flex-1 overflow-y-auto scroll-smooth p-6"
+            class="flex-1 overflow-y-auto scroll-smooth px-6 pt-3 pb-6 max-sm:px-4"
             id="conversationDetail"
             bind:this={conversationDetailElement}
             onscroll={handleConversationDetailScroll}
         >
             {#if currentConversation}
-                <div class="mx-auto mb-6 max-w-[860px] pb-4" bind:this={conversationHeaderElement}>
-                    <div class="flex flex-wrap gap-2 text-base text-secondary-foreground [&>span]:flex [&>span]:items-center [&>span]:gap-1.5">
-                        {#if showSessionIds}
-                            <span><MessageSquare size={12} /> {t('common.id')}: {selectedSession ? displaySessionId(selectedSession) : currentConversation.session_id}</span>
-                        {/if}
-                        <span><Clock size={12} /> {currentConversation.timestamp || t('common.na')}</span>
-                        {#if selectedSession?.providerId === 'hermes' && selectedSession.summary}
-                            <span>{selectedSession.summary}</span>
-                        {/if}
-                        {#if sessionWorkspaceDir(selectedSession)}
-                            <div class="relative inline-flex items-center">
-                                <button
-                                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border-none bg-transparent px-2 py-1 leading-none text-inherit transition-colors duration-150 hover:bg-foreground/4 hover:text-foreground"
-                                    type="button"
-                                    aria-expanded={isProjectMenuOpen}
-                                    onclick={toggleProjectMenu}
-                                >
-                                    <span class="inline-flex shrink-0 items-center justify-center leading-none text-secondary-foreground" aria-hidden="true">
-                                        <FolderOpen size={13} />
-                                    </span>
-                                    <span>{baseName(sessionWorkspaceDir(selectedSession))}</span>
-                                </button>
-                                <div class={cn('absolute top-[calc(100%+4px)] left-0 right-auto z-20 min-w-[188px] flex-col gap-1 rounded-md border border-border bg-card p-1 shadow-lg [&_button]:min-h-9 [&_button]:cursor-pointer [&_button]:whitespace-nowrap [&_button]:rounded-sm [&_button]:border-0 [&_button]:bg-transparent [&_button]:px-2 [&_button]:text-left [&_button]:text-base [&_button]:text-foreground [&_button:hover]:bg-hover', isProjectMenuOpen ? 'flex' : 'hidden')}>
-                                    <button type="button" onclick={handleProjectPathCopy}>
-                                        {t('actions.copy_path')}
-                                    </button>
-                                    {#if !isWebMode}
-                                        <button type="button" onclick={openProjectInExplorer}>
-                                            {fileManagerOpenLabel()}
-                                        </button>
-                                    {/if}
-                                </div>
-                            </div>
-                        {/if}
-                    </div>
-                    {#if selectedSession?.resumeCommand}
-                        <div class="mt-2 flex items-center gap-2">
-                            <div class="contents">
-                                <span class="shrink-0 whitespace-nowrap text-xs font-medium text-muted-foreground">{t('detail.resume_command')}</span>
-                                <div class="order-2 flex shrink-0 items-center gap-2">
+                {@const workspace = sessionWorkspaceDir(selectedSession)}
+                {@const provider = currentConversation.source_type}
+                {@const command = resumeCommand}
+                <div class="@container mx-auto mb-5 max-w-[860px] px-1" bind:this={conversationHeaderElement}>
+                    <div class="relative flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 text-sm text-secondary-foreground">
+                        <div class="flex min-w-0 items-center gap-2 @min-[480px]:max-w-[32%] @max-[480px]:flex-1">
+                            <span class="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground">
+                                <img class="size-4 object-contain" src={providerIconSrc(provider)} alt={providerDisplayName(provider)} />
+                                <span class="@max-[400px]:hidden" aria-hidden="true">{providerDisplayName(provider)}</span>
+                            </span>
+                            {#if workspace}
+                                <span class="text-muted-foreground" aria-hidden="true">/</span>
+                                <div class="relative min-w-0">
                                     <button
-                                        class="inline-flex size-7 cursor-pointer items-center justify-center rounded-sm border border-border bg-card p-0 text-secondary-foreground transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground"
-                                        onclick={() => copyText(selectedSession.resumeCommand!, keyMessage('toast.resume_command_copied'))}
+                                        class="-mx-1.5 flex h-7 max-w-[calc(100%+12px)] cursor-pointer items-center gap-1 rounded-[6px] px-1.5 font-medium transition-colors hover:bg-hover hover:text-foreground aria-expanded:bg-hover"
                                         type="button"
-                                        title={t('detail.copy_resume_command')}
+                                        title={workspace}
+                                        aria-expanded={isProjectMenuOpen}
+                                        onclick={toggleProjectMenu}
                                     >
-                                        <Copy size={14} class="size-4" />
+                                        <span class="truncate">{baseName(workspace) || workspace}</span>
+                                        <ChevronDown size={12} />
                                     </button>
-                                    {#if !isWebMode}
-                                        <div class="relative inline-flex">
-                                            <button
-                                                class="inline-flex size-7 cursor-pointer items-center justify-center rounded-sm border border-border bg-card p-0 text-secondary-foreground transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground"
-                                                type="button"
-                                                title={t('detail.open_terminal')}
-                                                aria-expanded={isTerminalMenuOpen}
-                                                onclick={toggleTerminalMenu}
-                                            >
-                                                <Terminal size={14} class="size-4" />
+                                    {#if isProjectMenuOpen}
+                                        <div class="conversation-menu left-0">
+                                            <button type="button" onclick={handleProjectPathCopy}>
+                                                <Copy size={14} />{t('actions.copy_path')}
                                             </button>
-                                            <div class={cn('absolute top-[calc(100%+8px)] right-4 z-20 min-w-[188px] flex-col gap-1 rounded-md border border-border bg-card p-1 shadow-lg [&_button]:min-h-9 [&_button]:cursor-pointer [&_button]:whitespace-nowrap [&_button]:rounded-sm [&_button]:border-0 [&_button]:bg-transparent [&_button]:px-2 [&_button]:text-left [&_button]:text-base [&_button]:text-foreground [&_button:hover]:bg-hover', isTerminalMenuOpen ? 'flex' : 'hidden')}>
-                                                {#if isMacDesktop}
-                                                    <button type="button" onclick={(event) => openResumeTerminal('terminal', event)}>
-                                                        {t('detail.open_in_terminal_app')}
-                                                    </button>
-                                                    <button type="button" onclick={(event) => openResumeTerminal('iterm', event)}>
-                                                        {t('detail.open_in_iterm')}
-                                                    </button>
-                                                    <button type="button" onclick={(event) => openResumeTerminal('ghostty', event)}>
-                                                        {t('detail.open_in_ghostty')}
-                                                    </button>
-                                                {:else}
-                                                    <button type="button" onclick={(event) => openResumeTerminal('cmd', event)}>
-                                                        {t('detail.open_in_cmd')}
-                                                    </button>
-                                                    <button type="button" onclick={(event) => openResumeTerminal('powershell', event)}>
-                                                        {t('detail.open_in_powershell')}
-                                                    </button>
-                                                {/if}
-                                            </div>
+                                            {#if !isWebMode}
+                                                <button type="button" onclick={openProjectInExplorer}>
+                                                    <FolderOpen size={14} />{fileManagerOpenLabel()}
+                                                </button>
+                                            {/if}
                                         </div>
                                     {/if}
                                 </div>
-                            </div>
-                            <div class="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-sm leading-[1.5] text-secondary-foreground">{selectedSession.resumeCommand}</div>
+                            {/if}
                         </div>
+                        <div class="flex min-w-0 flex-1 items-center gap-3 @max-[480px]:order-last @max-[480px]:basis-full">
+                            <span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap tabular-nums">
+                                <Clock size={12} />{currentConversation.timestamp || t('common.na')}
+                            </span>
+                            {#if showSessionIds}
+                                {@const sessionId = selectedSession ? displaySessionId(selectedSession) : currentConversation.session_id}
+                                <span class="truncate font-mono text-xs text-muted-foreground select-all" title={sessionId}>{t('common.id')}: {sessionId}</span>
+                            {/if}
+                        </div>
+                        {#if command}
+                            <div class="ml-auto flex shrink-0 items-center gap-1.5">
+                                <div class="group/command">
+                                    <button
+                                        class="flex size-7 cursor-pointer items-center justify-center rounded-[6px] transition-colors hover:bg-hover hover:text-foreground"
+                                        type="button"
+                                        aria-label={t('detail.copy_resume_command')}
+                                        aria-describedby="resume-command"
+                                        onclick={() => copyText(command, keyMessage('toast.resume_command_copied'))}
+                                    >
+                                        <Copy size={15} />
+                                    </button>
+                                    <div id="resume-command" role="tooltip" class="absolute top-full right-0 z-10 hidden max-w-full pt-1 group-hover/command:block group-has-[:focus-visible]/command:block">
+                                        <code class="block select-all rounded-[6px] border border-border bg-background px-3 py-2 font-mono text-sm text-foreground shadow-md [overflow-wrap:anywhere]">{command}</code>
+                                    </div>
+                                </div>
+                                {#if defaultTerminal}
+                                    {@const current = defaultTerminal}
+                                    {@const label = t('detail.resume_in', { app: current.name })}
+                                    {#snippet appIcon(target: api.ResumeTarget)}
+                                        {#if target.icon}
+                                            <img class="size-[18px] object-contain" src={target.icon} alt="" />
+                                        {:else}
+                                            <Terminal size={16} />
+                                        {/if}
+                                    {/snippet}
+                                    <div class="relative">
+                                        <div class="flex h-7 items-center rounded-[6px] bg-[#f2f2f5] text-[#343438] ring-1 ring-inset ring-black/10 light:bg-white">
+                                            <button
+                                                class="flex h-full w-8 cursor-pointer items-center justify-center rounded-l-[6px] hover:bg-black/5 disabled:cursor-wait disabled:opacity-50"
+                                                type="button"
+                                                aria-label={label}
+                                                title={label}
+                                                disabled={isLaunchingTerminal}
+                                                onclick={() => openResumeTerminal(current)}
+                                            >
+                                                {@render appIcon(current)}
+                                            </button>
+                                            <span class="h-3.5 w-px bg-black/15" aria-hidden="true"></span>
+                                            <button
+                                                class="flex h-full w-[22px] cursor-pointer items-center justify-center rounded-r-[6px] hover:bg-black/5 aria-expanded:bg-black/10 disabled:cursor-wait"
+                                                type="button"
+                                                aria-label={t('detail.choose_terminal')}
+                                                title={t('detail.choose_terminal')}
+                                                aria-expanded={isTerminalMenuOpen}
+                                                disabled={isLaunchingTerminal}
+                                                onclick={toggleTerminalMenu}
+                                            >
+                                                <ChevronDown size={12} />
+                                            </button>
+                                        </div>
+                                        {#if isTerminalMenuOpen}
+                                            <div class="conversation-menu right-0">
+                                                {#each resumeTargets as target (target.id)}
+                                                    <button type="button" onclick={() => openResumeTerminal(target, true)}>
+                                                        {@render appIcon(target)}
+                                                        <span class="flex-1">{target.name}</span>
+                                                        {#if current.id === target.id}<Check size={14} />{/if}
+                                                    </button>
+                                                {/each}
+                                            </div>
+                                        {/if}
+                                    </div>
+                                {/if}
+                            </div>
+                        {/if}
+                    </div>
+                    {#if provider === 'hermes' && selectedSession?.summary}
+                        <p class="mt-1 text-sm text-secondary-foreground [overflow-wrap:anywhere]">{selectedSession.summary}</p>
                     {/if}
                 </div>
                 <div
