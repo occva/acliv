@@ -27,13 +27,6 @@ pub fn run() {
                         .build(),
                 )?;
             }
-            #[cfg(debug_assertions)]
-            {
-                use tauri::Manager;
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.open_devtools();
-                }
-            }
             if let Err(err) = watcher::start_search_index_watcher(app.handle().clone()) {
                 log::error!("Failed to start search index watcher: {err}");
             }
