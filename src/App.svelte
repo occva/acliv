@@ -14,7 +14,7 @@
   } from './lib/i18n';
   import { cn } from './lib/utils';
   import {
-    ArrowLeft, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert,
+    ArrowDownWideNarrow, ArrowLeft, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert,
     Clock, Copy, Database, Folder, FolderOpen, FolderSearch, Inbox, Info, ListFilter,
     Ellipsis, LoaderCircle, MessageSquare, Moon, Pencil, RotateCcw, RotateCw, Search, Settings,
     Sun, Terminal, Trash2, X,
@@ -47,7 +47,7 @@
     match_role?: string;
     match_seq?: number;
     search_query?: string;
-    sort_ts?: number;
+    timestamp?: number;
   }
   interface ConversationLike {
       session_id: string;
@@ -116,7 +116,8 @@
       changedSources?: api.IndexedSourceRef[];
       status?: api.SearchIndexStatus;
   }
-  type SearchTimeRange = 'all' | '7d' | '30d' | '90d';
+  const searchRanges = ['all', '7d', '30d', '90d'] as const;
+  type SearchTimeRange = typeof searchRanges[number];
   type SearchSort = 'relevance' | 'recent';
   const settingsPages = [
       { id: 'general', label: 'index.general', icon: Settings },
@@ -407,6 +408,9 @@
   let indexModalTab = $state<IndexModalTab>('general');
   let searchQuery = $state('');
   let searchResults = $state<SearchResultLocal[]>([]);
+  let searchInput = $state<HTMLInputElement>();
+  let searchPending = $state(false);
+  let searchSelection = $state(0);
   let searchIndexReady = $state(false);
   let searchIndexBootstrapping = $state(false);
   let searchIndexStatus = $state<api.SearchIndexStatus | null>(null);
@@ -494,7 +498,7 @@
 
   // Timers
   let autoRefreshInterval: any;
-  let searchTimer: any;
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
   let watcherReloadTimer: any;
   let markdownRendererPromise: Promise<MarkdownComponentType | null> | null = null;
   let searchIndexEventUnsubscribers: Array<() => void> = [];
@@ -913,17 +917,10 @@
     return Date.now() - days * 24 * 60 * 60 * 1000;
   }
 
-  function matchesSearchFilters(session: SessionMeta, query: string, source = currentSource): boolean {
-    if (session.providerId !== source) return false;
-    if (searchProjectOnly && currentProject && sessionDir(session) !== currentProject) return false;
-
-    const sinceTs = getSearchSinceTs(searchTimeRange);
-    const activeTs = session.lastActiveAt ?? session.createdAt ?? 0;
-    if (sinceTs !== null && activeTs < sinceTs) return false;
-
-    const needle = query.toLowerCase();
-    return [displaySessionId(session), session.title, session.summary, session.projectDir]
-      .some(field => field?.toLowerCase().includes(needle));
+  function inSearchScope(session: SessionMeta, source: string, since: number | null) {
+    return session.providerId === source
+      && (!searchProjectOnly || !currentProject || sessionDir(session) === currentProject)
+      && (since === null || (session.lastActiveAt ?? session.createdAt ?? 0) >= since);
   }
 
   function watcherSourceKey(source: api.IndexedSourceRef): string {
@@ -2472,25 +2469,56 @@
       sidebarWidth = clampSidebarWidth(nextWidth, currentSidebarMaxWidth());
       persistSidebarWidth();
   }
-  function buildMetadataSearchResults(query: string, source = currentSource): SearchResultLocal[] {
-      const results = allSessions
-        .filter(s => matchesSearchFilters(s, query, source))
-        .map(s => ({
-          project: sessionDir(s),
-          source_type: s.providerId,
-          session_id: s.sessionId,
-          title: sessionTitle(s),
-          display_id: displaySessionId(s),
-          summary: s.providerId === 'hermes' ? s.summary : undefined,
-          date: formatTimestamp(s.lastActiveAt ?? s.createdAt),
-          sort_ts: s.lastActiveAt ?? s.createdAt ?? 0,
-        }))
-        .sort((a, b) => searchSort === 'recent'
-          ? (b.sort_ts ?? 0) - (a.sort_ts ?? 0)
-          : 0);
+  function sessionSearchRow(session: SessionMeta): SearchResultLocal {
+      const timestamp = session.lastActiveAt ?? session.createdAt;
+      return {
+          project: sessionDir(session),
+          source_type: session.providerId,
+          session_id: session.sessionId,
+          title: sessionTitle(session),
+          display_id: displaySessionId(session),
+          summary: session.providerId === 'hermes' ? session.summary : undefined,
+          date: formatTimestamp(timestamp),
+          timestamp,
+      };
+  }
 
+  const searchClock = $derived(new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }));
+  const searchCalendar = $derived(new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }));
+
+  function searchRowTime(result: SearchResultLocal) {
+      if (!result.timestamp) return result.date;
+      const date = new Date(result.timestamp);
+      const now = new Date();
+      if (date.toDateString() === now.toDateString()) return searchClock.format(date);
+      if (date.getFullYear() === now.getFullYear()) return searchCalendar.format(date);
+      return date.toLocaleDateString(locale);
+  }
+
+  const searchRows = $derived.by(() => {
+      if (!isSearchModalOpen || searchQuery.trim()) return searchResults;
+      const since = getSearchSinceTs(searchTimeRange);
+      const recent: SearchResultLocal[] = [];
+      // The session inventory is already ordered by last activity.
+      for (const session of allSessions) {
+          if (!inSearchScope(session, currentSource, since)) continue;
+          recent.push(sessionSearchRow(session));
+          if (recent.length === 4) break;
+      }
+      return recent;
+  });
+
+  function buildMetadataSearchResults(query: string, source: string): SearchResultLocal[] {
+      const since = getSearchSinceTs(searchTimeRange);
+      const needle = query.toLowerCase();
+      const results = allSessions.filter(session => inSearchScope(session, source, since)
+          && [displaySessionId(session), session.title, session.summary, session.projectDir]
+              .some(field => field?.toLowerCase().includes(needle)));
+      if (searchSort === 'recent') {
+          results.sort((a, b) => (b.lastActiveAt ?? b.createdAt ?? 0) - (a.lastActiveAt ?? a.createdAt ?? 0));
+      }
       searchTotalCount = results.length;
-      return results.slice(0, 50) as any;
+      return results.slice(0, 50).map(sessionSearchRow);
   }
 
   async function bootstrapSearchIndex() {
@@ -2546,7 +2574,7 @@
                   match_role: hit.messageRole === 'assistant' ? 'assistant' : 'user',
                   match_seq: hit.seq,
                   search_query: query,
-                  sort_ts: hit.messageTimestamp ?? hit.lastActiveAt ?? 0,
+                  timestamp: hit.messageTimestamp ?? hit.lastActiveAt,
               }));
               searchIndexReady = true;
               return;
@@ -2561,37 +2589,60 @@
       searchResults = buildMetadataSearchResults(query, source);
   }
 
-  async function handleSearchInput() {
-      const query = searchQuery.trim();
-      if (!query) {
-          searchRequestToken++;
-          if (searchTimer) clearTimeout(searchTimer);
-          searchResults = [];
-          searchTotalCount = 0;
-          return;
-      }
-      if (searchTimer) clearTimeout(searchTimer);
+  function updateSearch(value: string) {
+      searchQuery = value;
+      const query = value.trim();
       const token = ++searchRequestToken;
+      clearTimeout(searchTimer);
+      searchSelection = 0;
+      searchResults = [];
+      searchTotalCount = 0;
+      searchPending = !!query;
+      if (!query) return;
       const source = currentSource;
-      searchTimer = setTimeout(() => {
-          void performSearch(query, source, token);
+      searchTimer = setTimeout(async () => {
+          try {
+              await performSearch(query, source, token);
+          } finally {
+              if (token === searchRequestToken) searchPending = false;
+          }
       }, 180);
   }
 
   function openSearch() {
       closeIndexModal();
       isSearchModalOpen = true;
-      setTimeout(() => document.getElementById('searchInput')?.focus(), 50);
+  }
+
+  function showSearchDialog(dialog: HTMLDialogElement) {
+      dialog.showModal();
+      return { destroy: () => dialog.close() };
   }
 
   function closeSearch() {
       isSearchModalOpen = false;
-      searchQuery = '';
-      searchResults = [];
+      updateSearch('');
       searchTimeRange = 'all';
       searchSort = 'relevance';
       searchProjectOnly = false;
-      searchTotalCount = 0;
+  }
+
+  function refocusSearch(value = searchQuery) {
+      updateSearch(value);
+      searchInput?.focus();
+  }
+
+  function handleSearchKeydown(event: KeyboardEvent) {
+      if (event.isComposing || !searchRows.length) return;
+      if (event.key === 'Enter') {
+          event.preventDefault();
+          handleSearchResultClick(searchRows[searchSelection] ?? searchRows[0]);
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const delta = event.key === 'ArrowDown' ? 1 : -1;
+          searchSelection = (searchSelection + delta + searchRows.length) % searchRows.length;
+          document.getElementById(`search-hit-${searchSelection}`)?.scrollIntoView({ block: 'nearest' });
+      }
   }
 
   async function openIndexModal() {
@@ -2756,21 +2807,6 @@
       await refreshIndexLibrary(false, false);
   }
 
-  function setSearchTimeRange(range: SearchTimeRange) {
-      searchTimeRange = range;
-      if (searchQuery.trim()) void handleSearchInput();
-  }
-
-  function setSearchSort(sort: SearchSort) {
-      searchSort = sort;
-      if (searchQuery.trim()) void handleSearchInput();
-  }
-
-  function setSearchProjectOnly(projectOnly: boolean) {
-      searchProjectOnly = projectOnly;
-      if (searchQuery.trim()) void handleSearchInput();
-  }
-
   function handleSearchResultClick(result: SearchResultLocal) {
       closeSearch();
       if (currentProject !== result.project) {
@@ -2831,10 +2867,6 @@
 
   function closeEscapeTarget(options: { allowNavigation?: boolean } = {}): boolean {
       const allowNavigation = options.allowNavigation ?? true;
-      if (isSearchModalOpen) {
-          closeSearch();
-          return true;
-      }
       if (isSourceDropdownOpen) {
           closeSourceDropdown();
           return true;
@@ -2871,6 +2903,14 @@
 
   function handleGlobalKeydown(e: KeyboardEvent) {
       if (document.querySelector('.mermaid-image-modal')) {
+          return;
+      }
+
+      if (isSearchModalOpen && e.key === 'Escape') {
+          if (!e.isComposing) {
+              e.preventDefault();
+              closeSearch();
+          }
           return;
       }
 
@@ -3720,85 +3760,92 @@
       <Search size={18} />
   </button>
 
-  <div class={cn('fixed inset-0 z-[2000] justify-center bg-overlay p-6 backdrop-blur-[6px] max-sm:pt-6', isSearchModalOpen ? 'flex items-start pt-[max(72px,8vh)]' : 'hidden')} id="searchModal"
-       role="button"
-       tabindex="0"
-       onclick={handleModalBackdropClick}
-       onkeydown={(e) => e.key === 'Escape' && closeSearch()}>
-      <div class="chrome-scope flex max-h-[min(640px,calc(100dvh-112px))] w-full max-w-[720px] animate-modal flex-col overflow-hidden rounded-2xl border border-border bg-background text-foreground shadow-lg max-sm:max-h-[calc(100dvh-48px)]" role="dialog" aria-modal="true" aria-label={t('search.placeholder')} tabindex="-1">
-           <!-- svelte-ignore a11y_no_noninteractive_element_interactions a11y_no_static_element_interactions -->
-          <div class="mx-4 mt-4 flex min-h-[52px] shrink-0 items-center gap-3 rounded-lg bg-muted px-3 text-secondary-foreground" role="button" tabindex="0" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-              <Search size={16} />
-              <input type="text" id="searchInput" class="min-w-0 flex-1 border-none bg-transparent p-0 text-xl text-foreground outline-none placeholder:text-muted-foreground" placeholder={t('search.placeholder')} aria-label={t('search.placeholder')}
-                     bind:value={searchQuery}
-                     oninput={handleSearchInput} />
-              <button class="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-muted-foreground hover:bg-hover hover:text-foreground" onclick={closeSearch} type="button" aria-label={t('actions.cancel')} title={t('actions.cancel')}><X size={18} /></button>
-          </div>
-          <div class="flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 pt-3 pb-4">
-              <div class="inline-flex gap-0.5 rounded-md bg-muted p-[3px]" role="group" aria-label={t('search.time_range')}>
-                  <button class={cn('min-h-7 cursor-pointer whitespace-nowrap rounded-sm border-none px-2.5 text-sm transition-colors duration-150', searchTimeRange === 'all' ? 'bg-background text-foreground shadow-sm' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-pressed={searchTimeRange === 'all'} type="button" onclick={() => setSearchTimeRange('all')}>{t('search.all')}</button>
-                  <button class={cn('min-h-7 cursor-pointer whitespace-nowrap rounded-sm border-none px-2.5 text-sm transition-colors duration-150', searchTimeRange === '7d' ? 'bg-background text-foreground shadow-sm' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-pressed={searchTimeRange === '7d'} type="button" onclick={() => setSearchTimeRange('7d')}>{t('search.last_days', { days: 7 })}</button>
-                  <button class={cn('min-h-7 cursor-pointer whitespace-nowrap rounded-sm border-none px-2.5 text-sm transition-colors duration-150', searchTimeRange === '30d' ? 'bg-background text-foreground shadow-sm' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-pressed={searchTimeRange === '30d'} type="button" onclick={() => setSearchTimeRange('30d')}>{t('search.last_days', { days: 30 })}</button>
-                  <button class={cn('min-h-7 cursor-pointer whitespace-nowrap rounded-sm border-none px-2.5 text-sm transition-colors duration-150', searchTimeRange === '90d' ? 'bg-background text-foreground shadow-sm' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-pressed={searchTimeRange === '90d'} type="button" onclick={() => setSearchTimeRange('90d')}>{t('search.last_days', { days: 90 })}</button>
+  {#if isSearchModalOpen}
+      <dialog use:showSearchDialog id="searchModal" class="chrome-scope search-palette mx-auto mt-[min(9dvh,72px)] w-[min(720px,calc(100vw-40px))] animate-modal overflow-hidden rounded-xl border border-border bg-background p-0 text-foreground shadow-lg backdrop:bg-black/35 light:backdrop:bg-black/20 max-sm:mt-4 max-sm:w-[calc(100vw-24px)]"
+              aria-label={t('search.placeholder')} oncancel={closeSearch} onclick={handleModalBackdropClick}>
+          <div class="flex max-h-[min(584px,80dvh)] flex-col max-sm:max-h-[calc(100dvh-36px)]">
+              <div class="flex h-14 shrink-0 items-center gap-3 px-5 max-sm:px-4">
+                  <Search size={19} class="text-secondary-foreground" />
+                  <input bind:this={searchInput} id="searchInput" type="text" role="combobox" autocomplete="off" spellcheck="false"
+                         class="min-w-0 flex-1 border-none bg-transparent py-2 text-[16px] leading-6 text-foreground caret-accent-blue outline-none placeholder:text-secondary-foreground"
+                         placeholder={t('search.placeholder')} aria-label={t('search.placeholder')} aria-autocomplete="list" aria-controls="searchModalResults" aria-expanded={searchRows.length > 0}
+                         aria-activedescendant={searchRows.length ? `search-hit-${searchSelection}` : undefined}
+                         value={searchQuery} oninput={(event) => { if (!(event instanceof InputEvent && event.isComposing)) updateSearch(event.currentTarget.value); }}
+                         oncompositionend={(event) => updateSearch(event.currentTarget.value)} onkeydown={handleSearchKeydown} />
+                  {#if searchQuery}
+                      <button class="inline-flex size-6 cursor-pointer items-center justify-center rounded-[6px] text-secondary-foreground hover:bg-hover hover:text-foreground" onclick={() => refocusSearch('')} type="button" aria-label={t('search.clear')} title={t('search.clear')}><X size={15} /></button>
+                  {/if}
+                  <button class="cursor-pointer rounded-[5px] border border-border px-1.5 text-[11px] leading-5 text-secondary-foreground hover:bg-hover hover:text-foreground" onclick={closeSearch} type="button" aria-label={t('actions.close')} title={t('actions.close')}>Esc</button>
               </div>
-              <div class="ml-auto inline-flex items-center justify-end gap-2 max-sm:ml-0">
-                  <label class="relative inline-flex items-center">
-                      <select
-                          class="h-8 min-w-24 cursor-pointer appearance-none rounded-sm border border-border bg-transparent py-0 pl-3 pr-[30px] text-sm text-secondary-foreground outline-none transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground focus-visible:border-accent-blue"
-                          aria-label={t('search.sort_by')}
-                          value={searchSort}
-                          onchange={(event) => setSearchSort(event.currentTarget.value as SearchSort)}
-                      >
-                          <option value="relevance">{t('search.relevance')}</option>
-                          <option value="recent">{t('search.recent')}</option>
-                      </select>
-                      <span class="pointer-events-none absolute right-2 inline-flex size-3.5 items-center justify-center text-muted-foreground [&_svg]:size-3.5" aria-hidden="true"><ChevronDown size={16} /></span>
-                  </label>
-                  {#if currentProject}
-                      <label class="relative inline-flex items-center">
-                          <select
-                              class="h-8 min-w-24 cursor-pointer appearance-none rounded-sm border border-border bg-transparent py-0 pl-3 pr-[30px] text-sm text-secondary-foreground outline-none transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground focus-visible:border-accent-blue"
-                              aria-label={t('search.scope')}
-                              value={searchProjectOnly ? 'current' : 'all'}
-                              onchange={(event) => setSearchProjectOnly(event.currentTarget.value === 'current')}
-                          >
-                              <option value="all">{t('search.all_projects')}</option>
-                              <option value="current">{t('search.current_project')}</option>
+              <div class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 border-b border-border px-5 max-sm:px-4">
+                  <div class="flex gap-5 max-sm:gap-4" role="group" aria-label={t('search.time_range')}>
+                      {#each searchRanges as range}
+                          <button class="relative h-10 cursor-pointer whitespace-nowrap text-[13px] text-secondary-foreground hover:text-foreground aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:after:absolute aria-pressed:after:inset-x-0 aria-pressed:after:bottom-0 aria-pressed:after:h-0.5 aria-pressed:after:rounded-full aria-pressed:after:bg-primary" aria-pressed={searchTimeRange === range} type="button" onclick={() => { searchTimeRange = range; refocusSearch(); }}>
+                              {range === 'all' ? t('search.all') : t('search.last_days', { days: parseInt(range, 10) })}
+                          </button>
+                      {/each}
+                  </div>
+                  <div class="flex min-h-10 items-center gap-1">
+                      <label class="search-filter">
+                          <ArrowDownWideNarrow size={14} />
+                          <select aria-label={t('search.sort_by')} value={searchSort} onchange={(event) => { searchSort = event.currentTarget.value as SearchSort; refocusSearch(); }}>
+                              <option value="relevance">{t('search.relevance')}</option>
+                              <option value="recent">{t('search.recent')}</option>
                           </select>
-                          <span class="pointer-events-none absolute right-2 inline-flex size-3.5 items-center justify-center text-muted-foreground [&_svg]:size-3.5" aria-hidden="true"><ChevronDown size={16} /></span>
+                          <ChevronDown size={12} />
                       </label>
+                      {#if currentProject}
+                          <label class="search-filter" title={searchProjectOnly ? currentProject : t('search.all_projects')}>
+                              <Folder size={14} />
+                              <select aria-label={t('search.scope')} value={searchProjectOnly ? 'current' : 'all'} onchange={(event) => { searchProjectOnly = event.currentTarget.value === 'current'; refocusSearch(); }}>
+                                  <option value="all">{t('search.all_projects')}</option>
+                                  <option value="current">{t('search.current_project')}</option>
+                              </select>
+                              <ChevronDown size={12} />
+                          </label>
+                      {/if}
+                  </div>
+              </div>
+              <div class="min-h-0 overflow-y-auto overscroll-contain px-2 pb-2" id="searchModalResults" role="listbox" aria-label={t('search.placeholder')} aria-busy={searchPending} style:height={searchQuery.trim() && (searchPending || searchRows.length) ? '446px' : undefined}>
+                  {#if searchRows.length}
+                      <div class="px-3 pt-3 pb-1.5 text-[12px] font-medium text-secondary-foreground" role="presentation">
+                          {searchQuery.trim() ? t('common.count.results', { count: searchTotalCount }) : t('search.recent_sessions')}
+                      </div>
+                      {#each searchRows as result, i}
+                          <button id="search-hit-{i}" role="option" aria-selected={searchSelection === i} tabindex="-1" type="button" title={result.title}
+                                  class="block w-full cursor-pointer rounded-sm px-3 py-2.5 text-left aria-selected:bg-selection" onpointermove={() => searchSelection = i} onclick={() => handleSearchResultClick(result)}>
+                              <span class="flex items-center gap-2.5">
+                                  <MessageSquare size={15} class="text-secondary-foreground" />
+                                  <span class="min-w-0 flex-1 truncate text-[14px] font-medium leading-5">{result.title}{#if showSessionIds} <span class="font-normal text-secondary-foreground">{formatConversationSessionId(result.display_id)}</span>{/if}</span>
+                                  <span class="flex max-w-[46%] items-center gap-2 text-[12px] text-secondary-foreground max-sm:max-w-[36%]">
+                                      <span class="truncate" title={result.project}>{getProjectListLabel(result.project)}</span>
+                                      <span class="shrink-0 text-right tabular-nums" title={result.date}>{searchRowTime(result)}</span>
+                                  </span>
+                              </span>
+                              {#if result.snippet}
+                                  <span class="mt-1 line-clamp-2 pl-[25px] text-[13px] leading-5 text-secondary-foreground [overflow-wrap:anywhere] [&_mark]:rounded-[3px] [&_mark]:bg-accent-yellow/25 [&_mark]:text-foreground">{@html result.snippet}</span>
+                              {/if}
+                              {#if result.summary}<span class="mt-1 block truncate pl-[25px] text-[12px] text-secondary-foreground" title={result.summary}>{result.summary}</span>{/if}
+                          </button>
+                      {/each}
+                  {:else}
+                      <div class="flex h-full min-h-28 items-center justify-center gap-2 text-[13px] text-secondary-foreground" role="presentation">
+                          {#if searchPending}<LoaderCircle size={15} class="animate-spin" />{t('search.searching')}
+                          {:else if searchQuery.trim()}{t('search.no_results')}
+                          {:else}{t('search.type_to_search')}{/if}
+                      </div>
                   {/if}
               </div>
+              <footer class="flex h-10 shrink-0 items-center justify-between gap-3 border-t border-border bg-muted px-5 text-[12px] text-secondary-foreground max-sm:px-4">
+                  <span class="inline-flex min-w-0 items-center gap-1.5"><img src={providerIconSrc(currentSource)} alt="" class="size-4 shrink-0 object-contain" /><span class="truncate">{sourceLabel}</span></span>
+                  <span role="status" class="sr-only">{searchPending ? t('search.searching') : searchQuery.trim() ? t('common.count.results', { count: searchTotalCount }) : t('search.recent_sessions')}</span>
+                  {#if searchRows.length}
+                      <span class="flex items-center gap-1 whitespace-nowrap"><kbd>↑</kbd><kbd>↓</kbd>{t('search.navigate')}<kbd class="ml-3">↵</kbd>{t('search.open')}</span>
+                  {/if}
+              </footer>
           </div>
-          {#if searchQuery.trim()}
-          <div class="shrink-0 border-t border-divider px-6 pb-2 pt-3 text-sm text-secondary-foreground" role="status" aria-live="polite">{t('common.count.results', { count: searchTotalCount })}</div>
-          <div class="min-h-0 overflow-y-auto overscroll-contain px-3 pt-2 pb-3 [scrollbar-gutter:stable]" id="searchModalResults">
-              {#if searchQuery.trim() && searchResults.length === 0}
-                  <div class="flex flex-col items-center gap-3 px-6 py-8 text-base text-secondary-foreground"><Search size={24} /><span>{t('search.no_results')}</span></div>
-              {:else}
-                  {#each searchResults as result}
-                      <button class="mb-1 block w-full cursor-pointer rounded-lg border-none bg-transparent px-3 py-4 text-left text-inherit transition-colors duration-150 hover:bg-muted" onclick={() => handleSearchResultClick(result)} type="button">
-                          <div class="mb-2 line-clamp-2 text-lg font-medium text-foreground">
-                              <span>{result.title}</span>
-                              {#if showSessionIds}
-                                  <span class="font-normal text-muted-foreground">{formatConversationSessionId(result.display_id)}</span>
-                              {/if}
-                          </div>
-                          {#if result.snippet}
-                              <div class="mb-2 line-clamp-2 text-base leading-[1.45] text-secondary-foreground [&_mark]:rounded-xs [&_mark]:bg-accent-yellow/22 [&_mark]:px-0.5 [&_mark]:text-foreground">{@html result.snippet}</div>
-                          {/if}
-                           <div class="flex flex-1 flex-wrap items-center gap-3 overflow-hidden text-sm text-secondary-foreground">
-                                <span class="inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden whitespace-nowrap text-ellipsis last:text-muted-foreground"><Folder size={12} /> {result.project}</span>
-                                {#if result.summary}<span class="inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden whitespace-nowrap text-ellipsis last:text-muted-foreground">{result.summary}</span>{/if}
-                                <span class="inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden whitespace-nowrap text-ellipsis last:text-muted-foreground"><Clock size={12} /> {result.date}</span>
-                           </div>
-                      </button>
-                  {/each}
-              {/if}
-          </div>
-          {/if}
-      </div>
-  </div>
+      </dialog>
+  {/if}
 
   <div
       class={cn('fixed inset-0 z-[2050] justify-center bg-black/30 p-5 light:bg-black/20 max-sm:p-3', isIndexModalOpen ? 'flex items-center' : 'hidden')}

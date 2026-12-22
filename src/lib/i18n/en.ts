@@ -77,6 +77,11 @@ export const en = {
     'about.open_release': 'Open release',
 
     'search.placeholder': 'Search conversations...',
+    'search.clear': 'Clear search',
+    'search.recent_sessions': 'Recent sessions',
+    'search.searching': 'Searching…',
+    'search.navigate': 'Select',
+    'search.open': 'Open',
     'search.type_to_search': 'Type to search',
     'search.all': 'All',
     'search.relevance': 'Relevance',

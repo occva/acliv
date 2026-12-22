@@ -79,6 +79,11 @@ const zh: Record<TranslationKey, string> = {
     'about.open_release': '打开 Release',
 
     'search.placeholder': '搜索会话...',
+    'search.clear': '清空搜索',
+    'search.recent_sessions': '最近会话',
+    'search.searching': '正在搜索…',
+    'search.navigate': '选择',
+    'search.open': '打开',
     'search.type_to_search': '输入后开始搜索',
     'search.all': '全部',
     'search.relevance': '相关度',

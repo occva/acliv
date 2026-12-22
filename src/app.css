@@ -132,7 +132,7 @@
 }
 
 @theme {
-    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", "Segoe UI", "Noto Sans", Arial, sans-serif;
     --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 
     --radius-xs: 6px;
@@ -229,6 +229,7 @@
     color: var(--foreground);
 }
 
+.search-palette,
 .settings-scope {
     --sidebar-bg: color-mix(in srgb, var(--chrome-text) 4%, var(--chrome-bg));
     --selection: color-mix(in srgb, var(--chrome-text) 9%, var(--sidebar-bg));
@@ -236,6 +237,22 @@
     --border-light: color-mix(in srgb, var(--chrome-text) 22%, transparent);
     --muted: color-mix(in srgb, var(--chrome-text) 6%, var(--chrome-bg));
     --accent-blue: var(--chrome-accent);
+}
+
+.search-palette kbd {
+    @apply inline-flex h-[18px] min-w-[19px] items-center justify-center rounded-[4px] border border-border bg-background font-sans text-[12px];
+}
+
+.search-filter {
+    @apply relative inline-flex items-center rounded-[6px] text-secondary-foreground hover:bg-hover hover:text-foreground;
+}
+
+.search-filter select {
+    @apply h-7 cursor-pointer appearance-none rounded-[6px] bg-transparent pr-6 pl-7 text-[12px];
+}
+
+.search-filter svg {
+    @apply pointer-events-none absolute first:left-2 last:right-2;
 }
 
 .settings-scope .text-xs {
