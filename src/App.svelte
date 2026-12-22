@@ -104,8 +104,6 @@
   interface SearchIndexSyncEvent {
       phase: string;
       message?: string;
-      count?: number;
-      total?: number;
       indexedSessions?: number;
       indexedMessages?: number;
       addedSessions?: number;
@@ -465,12 +463,9 @@
   let isRefreshing = $state(false);
   let isDeleting = $state(false);
   let isIndexActionRunning = $state(false);
-  let searchIndexSyncInfo = $state<{
-      phase: string;
-      message?: UiMessage;
-      count: number;
-      total: number;
-  } | null>(null);
+  let watcherSyncing = $state(false);
+  let activeIndexSyncs = $state(0);
+  let lastSyncResult = $state<number | 'failed' | null>(null);
   let showToast = $state(false);
   let toastType = $state<'syncing' | 'success' | 'error'>('syncing');
   let toastMessage = $state<UiMessage>(keyMessage('toast.history_updated'));
@@ -825,18 +820,14 @@
 
     const unlisten = await listen<SearchIndexSyncEvent>('search-index-sync', async (event) => {
       const payload = event.payload;
-      if (payload.phase === 'refreshing') {
-        searchIndexSyncInfo = {
-          phase: 'refreshing',
-          message: keyMessage('index.sync_message.refreshing'),
-          count: payload.count ?? 0,
-          total: payload.total ?? 0,
-        };
+      if (payload.phase === 'refreshing' || payload.phase === 'scanning' || payload.phase === 'syncing') {
+        watcherSyncing = true;
         return;
       }
 
       if (payload.phase === 'error') {
-        searchIndexSyncInfo = null;
+        watcherSyncing = false;
+        lastSyncResult = 'failed';
         toastType = 'error';
         toastMessage = payload.message ? textMessage(payload.message) : keyMessage('toast.index_refresh_failed');
         showToast = true;
@@ -846,24 +837,10 @@
         return;
       }
 
-      if (payload.phase === 'scanning' || payload.phase === 'syncing') {
-        searchIndexSyncInfo = {
-          phase: payload.phase,
-          message: syncPhaseMessage(payload.phase) ?? (payload.message ? textMessage(payload.message) : undefined),
-          count: payload.count ?? 0,
-          total: payload.total ?? 0,
-        };
-        return;
-      }
-
       if (payload.phase !== 'updated') return;
 
-      searchIndexSyncInfo = {
-        phase: 'done',
-        message: keyMessage('toast.index_current'),
-        count: payload.count ?? 0,
-        total: payload.total ?? 0,
-      };
+      watcherSyncing = false;
+      lastSyncResult = Date.now();
       if (payload.status) {
         searchIndexStatus = payload.status;
         searchIndexReady = payload.status.ready && payload.status.sessionsCount > 0;
@@ -1008,48 +985,42 @@
     return true;
   }
 
+  async function syncSearchIndex(kind: 'refresh' | 'rebuild') {
+    activeIndexSyncs++;
+    try {
+      const result = kind === 'refresh' ? await api.refreshSearchIndex() : await api.rebuildSearchIndex();
+      searchIndexReady = result.indexedSessions > 0;
+      lastSyncResult = Date.now();
+    } catch (error) {
+      lastSyncResult = 'failed';
+      throw error;
+    } finally {
+      activeIndexSyncs--;
+    }
+  }
+
   async function runSearchIndexAction(kind: 'refresh' | 'rebuild') {
     if (isIndexActionRunning) return;
 
     isIndexActionRunning = true;
-    searchIndexSyncInfo = {
-      phase: kind === 'refresh' ? 'syncing' : 'scanning',
-      message: kind === 'refresh' ? keyMessage('toast.refreshing_index') : keyMessage('toast.rebuilding_index'),
-      count: 0,
-      total: 0,
-    };
     toastType = 'syncing';
     toastMessage = kind === 'refresh' ? keyMessage('toast.refreshing_index') : keyMessage('toast.rebuilding_index');
     showToast = true;
 
     try {
-      if (kind === 'refresh') {
-        const result = await api.refreshSearchIndex();
-        searchIndexReady = result.indexedSessions > 0;
-      } else {
-        const result = await api.rebuildSearchIndex();
-        searchIndexReady = result.indexedSessions > 0;
+      await syncSearchIndex(kind);
+      await refreshSearchIndexStatus();
+      const sessions = await loadSessionInventory(searchIndexReady);
+      applyLoadedSessions(sessions);
+      if (isIndexModalOpen && indexModalTab === 'sessions') {
+        await refreshIndexLibrary(false, true);
       }
-
-        await refreshSearchIndexStatus();
-        const sessions = await loadSessionInventory(searchIndexReady);
-        applyLoadedSessions(sessions);
-        if (isIndexModalOpen && indexModalTab === 'sessions') {
-          await refreshIndexLibrary(false, true);
-        }
-        if (currentProject) scheduleMessageCountWarmup(currentProject);
+      if (currentProject) scheduleMessageCountWarmup(currentProject);
 
       toastType = 'success';
       toastMessage = kind === 'refresh' ? keyMessage('toast.index_refreshed') : keyMessage('toast.index_rebuilt');
-      searchIndexSyncInfo = {
-        phase: 'done',
-        message: kind === 'refresh' ? keyMessage('toast.index_refreshed') : keyMessage('toast.index_rebuilt'),
-        count: searchIndexStatus?.sessionsCount ?? 0,
-        total: searchIndexStatus?.sessionsCount ?? 0,
-      };
     } catch (e) {
       console.error(`Failed to ${kind} search index:`, e);
-      searchIndexSyncInfo = null;
       toastType = 'error';
       toastMessage = kind === 'refresh' ? keyMessage('toast.index_refresh_failed') : keyMessage('toast.index_rebuild_failed');
     } finally {
@@ -1450,8 +1421,7 @@
                   if (!changes.changed) {
                       return;
                   }
-                  const result = await api.refreshSearchIndex();
-                  searchIndexReady = result.indexedSessions > 0;
+                  await syncSearchIndex('refresh');
                   shouldReloadSessions = true;
               } catch (indexError) {
                   console.error('Search index refresh failed:', indexError);
@@ -2529,13 +2499,9 @@
           searchIndexReady = status.ready && status.sessionsCount > 0;
           if (searchIndexReady) {
               const changes = await api.hasSearchIndexChanges();
-              if (changes.changed) {
-                  const result = await api.refreshSearchIndex();
-                  searchIndexReady = result.indexedSessions > 0;
-              }
+              if (changes.changed) await syncSearchIndex('refresh');
           } else {
-              const result = await api.rebuildSearchIndex();
-              searchIndexReady = result.indexedSessions > 0;
+              await syncSearchIndex('rebuild');
           }
           if (searchIndexReady) {
               await refreshSearchIndexStatus();
@@ -2974,19 +2940,6 @@
   }
 
 
-  function formatIndexDateTime(iso?: string): string {
-      const date = parseIndexDate(iso);
-      if (!date) return iso ?? t('common.na');
-      return new Intl.DateTimeFormat(locale, {
-          year: 'numeric',
-          month: 'numeric',
-          day: 'numeric',
-          hour: 'numeric',
-          minute: '2-digit',
-          second: '2-digit',
-      }).format(date);
-  }
-
   function providerDisplayName(providerId: string): string {
       return ({
           claude: 'Claude CLI',
@@ -3140,21 +3093,6 @@
       return `${value >= 10 || unitIndex === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIndex]}`;
   }
 
-  function syncPhaseLabel(phase?: string): string {
-      if (phase === 'refreshing') return t('index.sync_phase.refreshing');
-      if (phase === 'scanning') return t('index.sync_phase.scanning');
-      if (phase === 'syncing') return t('index.sync_phase.syncing');
-      if (phase === 'done') return t('index.sync_phase.done');
-      return t('index.sync_phase.idle');
-  }
-
-  function syncPhaseMessage(phase?: string): UiMessage | null {
-      if (phase === 'refreshing') return keyMessage('index.sync_message.refreshing');
-      if (phase === 'scanning') return keyMessage('index.sync_message.scanning');
-      if (phase === 'syncing') return keyMessage('index.sync_message.syncing');
-      return null;
-  }
-
   function providerIconSrc(source: string): string {
       const filenames: Record<string, string> = {
           claude: 'claude-code.png',
@@ -3187,13 +3125,38 @@
           loaded: indexSessionPreviewCount,
       }),
   );
-  const indexSyncText = $derived(
-      searchIndexSyncInfo
-          ? `${syncPhaseLabel(searchIndexSyncInfo.phase)}${
-              searchIndexSyncInfo.total > 0 ? ` ${searchIndexSyncInfo.count}/${searchIndexSyncInfo.total}` : ''
-            }`
-          : t('index.sync_phase.idle'),
-  );
+  const lastSyncAt = $derived(lastSyncResult ?? parseIndexDate(
+      searchIndexStatus?.lastSuccessfulSyncAt ?? searchIndexStatus?.lastIndexedAt,
+  )?.getTime());
+  let syncAgeMinutes = $state(0);
+
+  $effect(() => {
+      if (!isIndexModalOpen || indexModalTab !== 'overview') return;
+      const updatedAt = lastSyncAt;
+      if (typeof updatedAt !== 'number') return;
+
+      let timer: ReturnType<typeof setTimeout>;
+      const updateAge = () => {
+          const elapsed = Math.max(0, Date.now() - updatedAt);
+          syncAgeMinutes = Math.floor(elapsed / 60_000);
+          timer = setTimeout(updateAge, 60_000 - elapsed % 60_000);
+      };
+      updateAge();
+      return () => clearTimeout(timer);
+  });
+
+  const relativeTime = $derived(new Intl.RelativeTimeFormat(locale));
+  const indexSyncText = $derived.by(() => {
+      if (watcherSyncing || activeIndexSyncs > 0) return t('index.sync_phase.syncing');
+      if (lastSyncAt === 'failed') return t('index.sync_failed');
+      if (lastSyncAt == null) return t('index.never_synced');
+      const minutes = syncAgeMinutes;
+      const time = minutes < 1 ? t('common.just_now')
+          : minutes < 60 ? relativeTime.format(-minutes, 'minute')
+          : minutes < 1440 ? relativeTime.format(-Math.floor(minutes / 60), 'hour')
+          : relativeTime.format(-Math.floor(minutes / 1440), 'day');
+      return t('index.updated', { time });
+  });
 
 </script>
 
@@ -3927,21 +3890,10 @@
                           </div>
                       </div>
                   </section>
-                  <section class="settings-group p-4" aria-label={t('index.sync_status')}>
-                      <div class="flex items-center justify-between gap-4">
-                          <span class="text-xs leading-[1.45] text-secondary-foreground">{t('index.sync_status')}</span>
-                          <strong class="text-[14px] font-medium tabular-nums text-foreground">{indexSyncText}</strong>
-                      </div>
-                      {#if searchIndexSyncInfo?.message}
-                          <p class="mt-1.5 text-xs leading-[1.5] text-secondary-foreground">{resolveMessage(searchIndexSyncInfo.message)}</p>
-                      {/if}
-                      <dl class="mt-3 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-border pt-3 max-sm:grid-cols-1 [&>div]:flex [&>div]:min-w-0 [&>div]:flex-col [&_dt]:text-[11px] [&_dt]:leading-[1.4] [&_dt]:text-secondary-foreground [&_dd]:mt-0.5 [&_dd]:text-[13px] [&_dd]:leading-[1.45] [&_dd]:text-foreground [&_dd]:tabular-nums">
-                          <div><dt>{t('index.last_indexed')}</dt><dd>{formatIndexDateTime(searchIndexStatus?.lastIndexedAt)}</dd></div>
-                          <div><dt>{t('index.last_success')}</dt><dd>{formatIndexDateTime(searchIndexStatus?.lastSuccessfulSyncAt)}</dd></div>
-                          <div><dt>{t('index.last_error')}</dt><dd>{formatIndexDateTime(searchIndexStatus?.lastErrorAt)}</dd></div>
-                          <div><dt>{t('index.errors')}</dt><dd>{searchIndexStatus?.errorCount ?? 0}</dd></div>
-                      </dl>
-                  </section>
+                  <div class="settings-group flex items-center justify-between gap-4 px-4 py-2.5">
+                      <span class="text-[13px] font-medium">{t('index.sync_status')}</span>
+                      <span class="text-xs tabular-nums text-secondary-foreground" role="status">{indexSyncText}</span>
+                  </div>
                   {#if searchIndexStatus?.sources?.length}
                       <div class="settings-group flex flex-col divide-y divide-border overflow-hidden">
                           {#each groupedIndexSourceStats() as source, index}
