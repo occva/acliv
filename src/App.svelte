@@ -16,7 +16,7 @@
   import {
     ArrowLeft, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert,
     Clock, Copy, Database, Folder, FolderOpen, FolderSearch, Inbox, Info, ListFilter,
-    LoaderCircle, MessageSquare, Moon, RotateCcw, RotateCw, Save, Search, Settings,
+    Ellipsis, LoaderCircle, MessageSquare, Moon, Pencil, RotateCcw, RotateCw, Search, Settings,
     Sun, Terminal, Trash2, X,
   } from '@lucide/svelte';
 
@@ -118,7 +118,14 @@
   }
   type SearchTimeRange = 'all' | '7d' | '30d' | '90d';
   type SearchSort = 'relevance' | 'recent';
-  type IndexModalTab = 'general' | 'overview' | 'sessions' | 'providers' | 'about';
+  const settingsPages = [
+      { id: 'general', label: 'index.general', icon: Settings },
+      { id: 'overview', label: 'index.overview', icon: Database },
+      { id: 'sessions', label: 'index.indexed_sessions', icon: MessageSquare },
+      { id: 'providers', label: 'index.provider_paths', icon: Folder },
+      { id: 'about', label: 'about.title', icon: Info },
+  ] as const;
+  type IndexModalTab = typeof settingsPages[number]['id'];
   type UpdateStatus = 'idle' | 'checking' | 'available' | 'unknown' | 'current' | 'updating' | 'restarting' | 'error';
   type IndexLibraryItem = api.IndexedSession;
   type RouteMode = 'push' | 'replace' | 'none';
@@ -404,7 +411,10 @@
   let searchIndexBootstrapping = $state(false);
   let searchIndexStatus = $state<api.SearchIndexStatus | null>(null);
   let providerPaths = $state<api.ProviderPathInfo[]>([]);
-  let providerPathDrafts = $state<Record<string, string>>({});
+  let editingPath = $state<{ id: string; path: string } | null>(null);
+  let pathMenu = $state<{ id: string; above: boolean; height: number } | null>(null);
+  let pathList = $state<HTMLDivElement>();
+  let settingsDialog = $state<HTMLDivElement>();
   let isProviderPathsLoading = $state(false);
   let providerPathSaving = $state<string | null>(null);
   let indexLibraryItems = $state<IndexLibraryItem[]>([]);
@@ -885,9 +895,6 @@
     try {
       const paths = await api.listProviderPaths();
       providerPaths = paths;
-      providerPathDrafts = Object.fromEntries(
-        paths.map(item => [item.providerId, item.path]),
-      );
     } catch (e) {
       if (handleWebUnauthorized(e)) {
         return;
@@ -1057,16 +1064,38 @@
     }
   }
 
-  function updateProviderPathDraft(providerId: string, path: string) {
-    providerPathDrafts = {
-      ...providerPathDrafts,
-      [providerId]: path,
-    };
+  async function togglePathMenu(event: MouseEvent, id: string) {
+    event.stopPropagation();
+    if (pathMenu?.id === id) {
+      pathMenu = null;
+      return;
+    }
+    const trigger = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const bounds = pathList!.getBoundingClientRect();
+    const above = trigger.top - bounds.top;
+    const below = bounds.bottom - trigger.bottom;
+    pathMenu = { id, above: above > below, height: Math.max(above, below) - 8 };
+    await tick();
+    document.querySelector<HTMLButtonElement>('#path-actions button:enabled')?.focus({ preventScroll: true });
+  }
+
+  async function editProviderPath(provider: api.ProviderPathInfo) {
+    pathMenu = null;
+    editingPath = { id: provider.providerId, path: provider.path };
+    await tick();
+    document.getElementById('edit-provider-path')?.focus();
+  }
+
+  async function closePathAction(id: string) {
+    pathMenu = null;
+    editingPath = null;
+    await tick();
+    document.getElementById(`path-actions-${id}`)?.focus({ preventScroll: true });
   }
 
   async function saveProviderPath(providerId: string) {
-    if (providerPathSaving) return;
-    const path = providerPathDrafts[providerId]?.trim() ?? '';
+    if (providerPathSaving || !editingPath) return;
+    const path = editingPath.path.trim();
     if (!path) {
       showFeedback(keyMessage('toast.provider_path_required'), 'error');
       return;
@@ -1075,6 +1104,7 @@
     providerPathSaving = providerId;
     try {
       await api.setProviderPath(providerId, path);
+      editingPath = null;
       await refreshProviderPaths();
       await runSearchIndexAction('rebuild');
       showFeedback(keyMessage('toast.provider_path_saved'), 'success');
@@ -1114,7 +1144,6 @@
     try {
       const selected = await api.pickProviderDirectory(providerId);
       if (!selected) return;
-      updateProviderPathDraft(providerId, selected);
       await api.setProviderPath(providerId, selected);
       await refreshProviderPaths();
       await runSearchIndexAction('rebuild');
@@ -2550,7 +2579,7 @@
   }
 
   function openSearch() {
-      isIndexModalOpen = false;
+      closeIndexModal();
       isSearchModalOpen = true;
       setTimeout(() => document.getElementById('searchInput')?.focus(), 50);
   }
@@ -2566,15 +2595,20 @@
   }
 
   async function openIndexModal() {
+      if (isIndexModalOpen) return;
       closeSearch();
       indexModalTab = 'general';
       isIndexModalOpen = true;
       isOtherIndexSourcesExpanded = false;
       isOtherProviderPathsExpanded = false;
-      await Promise.all([refreshSearchIndexStatus(), refreshProviderPaths()]);
+      await tick();
+      settingsDialog?.focus();
+      await refreshSearchIndexStatus();
   }
 
   function closeIndexModal() {
+      pathMenu = null;
+      editingPath = null;
       isIndexModalOpen = false;
       isIndexProviderDropdownOpen = false;
       isIndexProjectDropdownOpen = false;
@@ -2689,6 +2723,9 @@
   }
 
   async function setIndexModalTab(tab: IndexModalTab) {
+      if (tab === indexModalTab) return;
+      pathMenu = null;
+      editingPath = null;
       indexModalTab = tab;
       if (tab === 'sessions') {
           await refreshIndexLibrary(false, true);
@@ -2768,6 +2805,7 @@
 
   function handleWindowClick(event: MouseEvent) {
       const target = event.target;
+      pathMenu = null;
       if (isSourceDropdownOpen && target instanceof Node && !document.querySelector('.provider-menu')?.contains(target)) {
           closeSourceDropdown();
       }
@@ -2818,7 +2856,9 @@
           return true;
       }
       if (isIndexModalOpen) {
-          closeIndexModal();
+          const activePath = pathMenu?.id ?? editingPath?.id;
+          if (activePath) void closePathAction(activePath);
+          else closeIndexModal();
           return true;
       }
       if (allowNavigation && currentView === 'detail') {
@@ -2953,20 +2993,11 @@
       return (searchIndexStatus?.sources ?? []).filter(source => !providerIsLocal(source.providerId));
   }
 
-  function primaryProviderPaths(): api.ProviderPathInfo[] {
-      return providerPaths.filter(provider => provider.exists && provider.readable);
-  }
-
-  function otherProviderPaths(): api.ProviderPathInfo[] {
-      return providerPaths.filter(provider => !provider.exists || !provider.readable);
-  }
+  const primaryPaths = $derived(providerPaths.filter(provider => provider.exists && provider.readable));
+  const otherPaths = $derived(providerPaths.filter(provider => !provider.exists || !provider.readable));
 
   function groupedIndexSourceStats() {
       return [...primaryIndexSourceStats(), ...otherIndexSourceStats()];
-  }
-
-  function groupedProviderPaths(): api.ProviderPathInfo[] {
-      return [...primaryProviderPaths(), ...otherProviderPaths()];
   }
 
   function indexedProviderOptions(): string[] {
@@ -3770,105 +3801,94 @@
   </div>
 
   <div
-      class={cn('fixed inset-0 z-[2050] justify-center bg-overlay p-6 backdrop-blur-[6px] max-sm:p-3', isIndexModalOpen ? 'flex items-center' : 'hidden')}
-      role="button"
-      tabindex="0"
+      class={cn('fixed inset-0 z-[2050] justify-center bg-black/30 p-5 light:bg-black/20 max-sm:p-3', isIndexModalOpen ? 'flex items-center' : 'hidden')}
+      role="presentation"
       onclick={handleIndexModalBackdropClick}
-      onkeydown={(e) => e.key === 'Escape' && closeIndexModal()}
   >
-      <div class="chrome-scope flex h-[min(660px,calc(100dvh-48px))] w-full max-w-[960px] animate-modal flex-col overflow-hidden rounded-sm border border-border bg-background text-base text-foreground shadow-lg max-sm:h-[min(640px,calc(100dvh-24px))]" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
-          <div class="grid min-h-0 flex-1 grid-cols-[180px_minmax(0,1fr)] max-sm:flex max-sm:flex-col">
-          <aside class="flex min-h-0 flex-col gap-3 border-r border-divider bg-sidebar px-2 py-3 max-sm:shrink-0 max-sm:gap-0 max-sm:border-none max-sm:px-4 max-sm:py-2">
-              <h3 id="settings-title" class="px-2 text-lg font-semibold leading-6 max-sm:hidden">{t('index.title')}</h3>
-          <nav class="flex min-h-0 flex-col gap-0.5 overflow-y-auto max-sm:flex-row max-sm:overflow-x-auto" aria-label={t('index.title')}>
-              <button class={cn('flex min-h-[32px] min-w-0 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border border-transparent px-2 text-left text-base transition-colors duration-150', indexModalTab === 'general' ? 'border-border bg-hover font-medium text-foreground' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-current={indexModalTab === 'general' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('general')}>
-                  <Settings size={16} class="size-[15px] shrink-0 text-secondary-foreground max-sm:hidden" /><span>{t('index.general')}</span>
-              </button>
-              <button class={cn('flex min-h-[32px] min-w-0 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border border-transparent px-2 text-left text-base transition-colors duration-150', indexModalTab === 'overview' ? 'border-border bg-hover font-medium text-foreground' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-current={indexModalTab === 'overview' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('overview')}>
-                  <Database size={16} class="size-[15px] shrink-0 text-secondary-foreground max-sm:hidden" /><span>{t('index.overview')}</span>
-              </button>
-              <button class={cn('flex min-h-[32px] min-w-0 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border border-transparent px-2 text-left text-base transition-colors duration-150', indexModalTab === 'sessions' ? 'border-border bg-hover font-medium text-foreground' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-current={indexModalTab === 'sessions' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('sessions')}>
-                  <MessageSquare size={16} class="size-[15px] shrink-0 text-secondary-foreground max-sm:hidden" /><span>{t('index.indexed_sessions')}</span>
-              </button>
-              <button class={cn('flex min-h-[32px] min-w-0 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border border-transparent px-2 text-left text-base transition-colors duration-150', indexModalTab === 'providers' ? 'border-border bg-hover font-medium text-foreground' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-current={indexModalTab === 'providers' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('providers')}>
-                  <Folder size={16} class="size-[15px] shrink-0 text-secondary-foreground max-sm:hidden" /><span>{t('index.provider_paths')}</span>
-              </button>
-              <button class={cn('flex min-h-[32px] min-w-0 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border border-transparent px-2 text-left text-base transition-colors duration-150', indexModalTab === 'about' ? 'border-border bg-hover font-medium text-foreground' : 'bg-transparent text-secondary-foreground hover:bg-hover hover:text-foreground')} aria-current={indexModalTab === 'about' ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab('about')}>
-                  <Info size={16} class="size-[15px] shrink-0 text-secondary-foreground max-sm:hidden" /><span>{t('about.title')}</span>
-              </button>
-          </nav>
+      <div bind:this={settingsDialog} class="chrome-scope settings-scope grid h-[min(600px,calc(100dvh-40px))] w-full max-w-[840px] animate-modal grid-cols-[160px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-xl border border-border bg-background text-base text-foreground shadow-lg outline-none max-sm:h-[min(620px,calc(100dvh-24px))] max-sm:grid-cols-1 max-sm:grid-rows-[auto_minmax(0,1fr)]" role="dialog" aria-modal="true" aria-label={t('index.title')} tabindex="-1">
+          <aside class="flex min-h-0 flex-col border-r border-border bg-sidebar max-sm:border-r-0 max-sm:border-b">
+              <h3 class="px-5 pt-6 pb-4 text-[16px] font-semibold leading-6 max-sm:hidden">{t('index.title')}</h3>
+              <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-2 max-sm:flex-row max-sm:gap-1 max-sm:overflow-x-auto max-sm:overflow-y-hidden max-sm:p-2" aria-label={t('index.title')}>
+                  {#each settingsPages as page}
+                      <button class={cn('flex h-8 min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-[14px] transition-colors max-sm:text-[13px]', page.id === 'about' && 'sm:mt-auto', indexModalTab === page.id ? 'bg-selection font-medium text-foreground' : 'hover:bg-hover')} aria-current={indexModalTab === page.id ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab(page.id)}>
+                          <span class="inline-flex size-[18px] items-center justify-center max-sm:hidden"><page.icon size={15} /></span>
+                          <span class="truncate">{t(page.label)}</span>
+                      </button>
+                  {/each}
+              </nav>
           </aside>
-          <div class="flex min-h-0 min-w-0 flex-col overflow-hidden max-sm:flex-1">
-              <header class="flex shrink-0 items-center justify-between gap-4 px-4 py-3">
-                  <h4 class="text-xl font-medium leading-6">{t(indexModalTab === 'general' ? 'index.general' : indexModalTab === 'overview' ? 'index.overview' : indexModalTab === 'sessions' ? 'index.indexed_sessions' : indexModalTab === 'providers' ? 'index.provider_paths' : 'about.title')}</h4>
-                  <button class="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-muted-foreground hover:bg-hover hover:text-foreground" onclick={closeIndexModal} type="button" aria-label={t('actions.cancel')} title={t('actions.cancel')}><X size={18} /></button>
+          <div class="flex min-h-0 min-w-0 flex-col overflow-hidden bg-background">
+              <header class="flex shrink-0 items-start justify-between gap-3 px-6 pt-6 pb-4 max-sm:px-4 max-sm:pt-4 max-sm:pb-3">
+                  <div class="min-w-0">
+                      <h4 class="text-[18px] font-semibold leading-6 tracking-[-0.01em]">{t(settingsPages.find(page => page.id === indexModalTab)!.label)}</h4>
+                      {#if indexModalTab === 'providers'}
+                          <p class="mt-1 text-xs text-secondary-foreground">{t(isWebMode ? 'index.web_server_paths' : 'index.desktop_paths')}</p>
+                      {/if}
+                  </div>
+                  <button class="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-secondary-foreground transition-colors hover:bg-muted hover:text-foreground" onclick={closeIndexModal} type="button" aria-label={t('actions.close')} title={t('actions.close')}><X size={15} /></button>
               </header>
-          <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-hidden bg-transparent">
           {#if indexModalTab === 'general'}
-              <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-4 pb-3 [scrollbar-gutter:stable]">
-                  <section class="shrink-0 rounded-sm bg-muted px-4" aria-label={t('index.general')}>
-                      <div class="grid min-h-[52px] grid-cols-[minmax(0,1fr)_auto] items-center gap-5 py-3 text-base font-medium">
-                          <span>{t('index.language')}</span>
-                          <div class="relative w-40 max-w-full max-sm:w-32">
-                              <select
-                                  class="h-8 w-full cursor-pointer appearance-none rounded-sm border border-border bg-transparent py-0 pl-3 pr-8 text-base text-foreground"
-                                  aria-label={t('index.language')}
-                                  value={locale}
-                                  onchange={(event) => updateLocale(event.currentTarget.value as Locale)}
-                              >
-                                  <option value="zh">{t('index.locale.zh')}</option>
-                                  <option value="en">{t('index.locale.en')}</option>
-                              </select>
-                              <ChevronDown size={14} class="pointer-events-none absolute top-[9px] right-3 text-secondary-foreground" />
-                          </div>
+              {#snippet preference(label: TranslationKey, hint: TranslationKey, checked: boolean, toggle: () => void)}
+                  <button class="flex min-h-[58px] w-full cursor-pointer items-center justify-between gap-4 px-4 py-2 text-left transition-colors hover:bg-hover" type="button" role="switch" aria-checked={checked} onclick={toggle}>
+                      <span class="flex flex-col gap-0.5"><span class="text-[14px] leading-5">{t(label)}</span><small class="text-xs text-secondary-foreground">{t(hint)}</small></span>
+                      <span class={cn('relative h-5 w-[34px] shrink-0 rounded-full transition-colors', checked ? 'bg-primary' : 'bg-foreground/20')} aria-hidden="true"><span class={cn('absolute top-0.5 left-0.5 size-4 rounded-full bg-white shadow-sm transition-transform', checked && 'translate-x-[14px]')}></span></span>
+                  </button>
+              {/snippet}
+              <div class="settings-body">
+                  <label class="settings-group flex min-h-11 items-center justify-between gap-4 px-4 py-2 text-[14px]">
+                      {t('index.language')}
+                      <span class="relative">
+                          <select class="h-7 w-28 cursor-pointer appearance-none rounded-[6px] border border-border bg-muted pl-2.5 pr-7 text-[13px] transition-colors hover:border-border-light" value={locale} onchange={(event) => updateLocale(event.currentTarget.value as Locale)}>
+                              <option value="zh">{t('index.locale.zh')}</option>
+                              <option value="en">{t('index.locale.en')}</option>
+                          </select>
+                          <ChevronDown size={13} class="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-secondary-foreground" />
+                      </span>
+                  </label>
+                  <section>
+                      <h5 class="mb-2 text-xs font-medium text-secondary-foreground">{t('index.display')}</h5>
+                      <div class="settings-group divide-y divide-border overflow-hidden">
+                          {@render preference('index.compact_paths', 'index.compact_paths_hint', compactProjectPaths, toggleCompactProjectPaths)}
+                          {@render preference('index.hide_tool_calls', 'index.hide_tool_calls_hint', hideFunctionCalls, toggleHideFunctionCalls)}
+                          {@render preference('index.show_session_ids', 'index.show_session_ids_hint', showSessionIds, toggleShowSessionIds)}
                       </div>
-                      <button class="group grid min-h-14 w-full min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-5 rounded-none border-t border-divider bg-transparent px-0 py-2.5 text-left text-base font-medium text-foreground transition-colors duration-150 last:pb-4" type="button" role="switch" aria-checked={compactProjectPaths} onclick={toggleCompactProjectPaths}>
-                          <span class="flex min-w-0 flex-col gap-1"><span>{t('index.compact_paths')}</span><small class="text-sm leading-[1.45] text-secondary-foreground">{t('index.compact_paths_hint')}</small></span>
-                          <span class={cn('relative h-5 w-[34px] shrink-0 rounded-full transition-colors duration-150', compactProjectPaths ? 'bg-primary' : 'bg-muted-foreground/28 group-hover:bg-secondary-foreground/40')} aria-hidden="true"><span class={cn('absolute top-[3px] left-[3px] size-3.5 rounded-full bg-white shadow-sm transition-transform duration-150', compactProjectPaths && 'translate-x-[14px]')}></span></span>
-                      </button>
-                      <button class="group grid min-h-14 w-full min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-5 rounded-none border-t border-divider bg-transparent px-0 py-2.5 text-left text-base font-medium text-foreground transition-colors duration-150 last:pb-4" type="button" role="switch" aria-checked={hideFunctionCalls} onclick={toggleHideFunctionCalls}>
-                          <span class="flex min-w-0 flex-col gap-1"><span>{t('index.hide_tool_calls')}</span><small class="text-sm leading-[1.45] text-secondary-foreground">{t('index.hide_tool_calls_hint')}</small></span>
-                          <span class={cn('relative h-5 w-[34px] shrink-0 rounded-full transition-colors duration-150', hideFunctionCalls ? 'bg-primary' : 'bg-muted-foreground/28 group-hover:bg-secondary-foreground/40')} aria-hidden="true"><span class={cn('absolute top-[3px] left-[3px] size-3.5 rounded-full bg-white shadow-sm transition-transform duration-150', hideFunctionCalls && 'translate-x-[14px]')}></span></span>
-                      </button>
-                      <button class="group grid min-h-14 w-full min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-5 rounded-none border-t border-divider bg-transparent px-0 py-2.5 text-left text-base font-medium text-foreground transition-colors duration-150 last:pb-4" type="button" role="switch" aria-checked={showSessionIds} onclick={toggleShowSessionIds}>
-                          <span class="flex min-w-0 flex-col gap-1"><span>{t('index.show_session_ids')}</span><small class="text-sm leading-[1.45] text-secondary-foreground">{t('index.show_session_ids_hint')}</small></span>
-                          <span class={cn('relative h-5 w-[34px] shrink-0 rounded-full transition-colors duration-150', showSessionIds ? 'bg-primary' : 'bg-muted-foreground/28 group-hover:bg-secondary-foreground/40')} aria-hidden="true"><span class={cn('absolute top-[3px] left-[3px] size-3.5 rounded-full bg-white shadow-sm transition-transform duration-150', showSessionIds && 'translate-x-[14px]')}></span></span>
-                      </button>
                   </section>
               </div>
           {:else if indexModalTab === 'overview'}
-              <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-4 pb-3 [scrollbar-gutter:stable] [&>*]:shrink-0">
-                  <div class="flex min-w-0 flex-col gap-2 border border-divider bg-muted p-3">
-                      <span class="text-xs text-secondary-foreground">{t('index.database')}</span>
-                      <span class="text-foreground [overflow-wrap:anywhere]">{searchIndexStatus?.dbPath || t('common.unavailable')}</span>
-                  </div>
-                  <div class="grid grid-cols-4 gap-0 overflow-hidden rounded-sm border border-divider bg-muted max-[900px]:grid-cols-2 max-sm:grid-cols-2 [&>*+*]:border-l [&>*+*]:border-divider">
-                      <div class="relative flex min-w-0 flex-col gap-2 bg-muted p-3">
-                          <span class="text-xs text-secondary-foreground">{t('index.projects')}</span>
-                          <strong class="text-lg font-medium tabular-nums text-foreground">{searchIndexStatus?.projectsCount ?? 0}</strong>
+              <div class="settings-body">
+                  <section class="settings-group flex flex-col gap-4 p-4">
+                      <div class="flex min-w-0 flex-col gap-1">
+                          <span class="text-xs leading-[1.45] text-secondary-foreground">{t('index.database')}</span>
+                          <span class="text-[14px] leading-[1.45] text-foreground [overflow-wrap:anywhere]">{searchIndexStatus?.dbPath || t('common.unavailable')}</span>
                       </div>
-                      <div class="relative flex min-w-0 flex-col gap-2 bg-muted p-3">
-                          <span class="text-xs text-secondary-foreground">{t('index.sessions')}</span>
-                          <strong class="text-lg font-medium tabular-nums text-foreground">{searchIndexStatus?.sessionsCount ?? 0}</strong>
+                      <div class="grid grid-cols-4 gap-4 border-t border-border pt-4 max-[540px]:grid-cols-2">
+                          <div class="flex min-w-0 flex-col gap-0.5">
+                              <span class="text-[11px] leading-[1.4] text-secondary-foreground">{t('index.projects')}</span>
+                              <strong class="text-[20px] font-semibold leading-[1.25] tabular-nums text-foreground">{searchIndexStatus?.projectsCount ?? 0}</strong>
+                          </div>
+                          <div class="flex min-w-0 flex-col gap-0.5">
+                              <span class="text-[11px] leading-[1.4] text-secondary-foreground">{t('index.sessions')}</span>
+                              <strong class="text-[20px] font-semibold leading-[1.25] tabular-nums text-foreground">{searchIndexStatus?.sessionsCount ?? 0}</strong>
+                          </div>
+                          <div class="flex min-w-0 flex-col gap-0.5">
+                              <span class="text-[11px] leading-[1.4] text-secondary-foreground">{t('index.messages')}</span>
+                              <strong class="text-[20px] font-semibold leading-[1.25] tabular-nums text-foreground">{searchIndexStatus?.messagesCount ?? 0}</strong>
+                          </div>
+                          <div class="flex min-w-0 flex-col gap-0.5">
+                              <span class="text-[11px] leading-[1.4] text-secondary-foreground">{t('index.database_size')}</span>
+                              <strong class="text-[20px] font-semibold leading-[1.25] tabular-nums text-foreground">{formatBytes(searchIndexStatus?.dbSizeBytes)}</strong>
+                          </div>
                       </div>
-                      <div class="relative flex min-w-0 flex-col gap-2 bg-muted p-3">
-                          <span class="text-xs text-secondary-foreground">{t('index.messages')}</span>
-                          <strong class="text-lg font-medium tabular-nums text-foreground">{searchIndexStatus?.messagesCount ?? 0}</strong>
-                      </div>
-                      <div class="relative flex min-w-0 flex-col gap-2 bg-muted p-3">
-                          <span class="text-xs text-secondary-foreground">{t('index.database_size')}</span>
-                          <strong class="text-lg font-medium tabular-nums text-foreground">{formatBytes(searchIndexStatus?.dbSizeBytes)}</strong>
-                      </div>
-                  </div>
-                  <section class="rounded-sm border border-divider bg-transparent p-3" aria-label={t('index.sync_status')}>
+                  </section>
+                  <section class="settings-group p-4" aria-label={t('index.sync_status')}>
                       <div class="flex items-center justify-between gap-4">
-                          <span class="text-xs text-secondary-foreground">{t('index.sync_status')}</span>
-                          <strong class="text-lg font-medium tabular-nums">{indexSyncText}</strong>
+                          <span class="text-xs leading-[1.45] text-secondary-foreground">{t('index.sync_status')}</span>
+                          <strong class="text-[14px] font-medium tabular-nums text-foreground">{indexSyncText}</strong>
                       </div>
                       {#if searchIndexSyncInfo?.message}
-                          <p class="mt-2 text-sm text-secondary-foreground">{resolveMessage(searchIndexSyncInfo.message)}</p>
+                          <p class="mt-1.5 text-xs leading-[1.5] text-secondary-foreground">{resolveMessage(searchIndexSyncInfo.message)}</p>
                       {/if}
-                      <dl class="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 border-t border-divider pt-3 max-sm:grid-cols-1 [&>div]:flex [&>div]:min-w-0 [&>div]:flex-col [&>div]:gap-1 [&_dt]:text-sm [&_dt]:text-secondary-foreground [&_dd]:text-base [&_dd]:tabular-nums">
+                      <dl class="mt-3 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-border pt-3 max-sm:grid-cols-1 [&>div]:flex [&>div]:min-w-0 [&>div]:flex-col [&_dt]:text-[11px] [&_dt]:leading-[1.4] [&_dt]:text-secondary-foreground [&_dd]:mt-0.5 [&_dd]:text-[13px] [&_dd]:leading-[1.45] [&_dd]:text-foreground [&_dd]:tabular-nums">
                           <div><dt>{t('index.last_indexed')}</dt><dd>{formatIndexDateTime(searchIndexStatus?.lastIndexedAt)}</dd></div>
                           <div><dt>{t('index.last_success')}</dt><dd>{formatIndexDateTime(searchIndexStatus?.lastSuccessfulSyncAt)}</dd></div>
                           <div><dt>{t('index.last_error')}</dt><dd>{formatIndexDateTime(searchIndexStatus?.lastErrorAt)}</dd></div>
@@ -3876,267 +3896,225 @@
                       </dl>
                   </section>
                   {#if searchIndexStatus?.sources?.length}
-                      <div class="grid grid-cols-3 gap-2 max-[900px]:grid-cols-2 max-sm:grid-cols-1">
+                      <div class="settings-group flex flex-col divide-y divide-border overflow-hidden">
                           {#each groupedIndexSourceStats() as source, index}
                               {#if index === primaryIndexSourceStats().length && otherIndexSourceStats().length > 0}
                                   <button
-                                      class="col-span-full flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-border bg-muted/72 px-3 text-xs font-semibold text-muted-foreground hover:bg-hover hover:text-secondary-foreground"
+                                      class="flex h-8 w-full cursor-pointer items-center justify-between gap-2 px-4 text-xs text-secondary-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground"
                                       type="button"
                                       aria-expanded={isOtherIndexSourcesExpanded}
                                       onclick={() => isOtherIndexSourcesExpanded = !isOtherIndexSourcesExpanded}
                                   >
                                       <span>{t('common.other_count', { count: otherIndexSourceStats().length })}</span>
-                                      <span class={cn('shrink-0 transition-transform duration-200', isOtherIndexSourcesExpanded && 'rotate-180')} aria-hidden="true"><ChevronDown size={16} /></span>
+                                      <span class={cn('shrink-0 transition-transform duration-200', isOtherIndexSourcesExpanded && 'rotate-180')} aria-hidden="true"><ChevronDown size={13} /></span>
                                   </button>
                               {/if}
                               {#if index < primaryIndexSourceStats().length || isOtherIndexSourcesExpanded}
-                                  <div class="flex flex-col gap-2 rounded-sm border border-divider bg-muted p-3">
-                                      <div class="flex items-center justify-between gap-2">
-                                          <strong class="text-lg font-medium text-foreground">{providerDisplayName(source.providerId)}</strong>
-                                          <span class="text-sm text-secondary-foreground">{t('common.count.sessions', { count: source.sessionsCount })}</span>
-                                      </div>
-                                      <div class="flex items-center justify-between gap-2">
-                                          <span class="text-sm text-secondary-foreground">{t('common.count.projects', { count: source.projectsCount })}</span>
-                                          <span class="text-sm text-secondary-foreground">{t('common.count.messages', { count: source.messagesCount })}</span>
-                                      </div>
+                                  <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 px-4 py-2.5">
+                                      <strong class="inline-flex items-center gap-1.5 text-[13px] font-medium"><img class="size-4 object-contain" src={providerIconSrc(source.providerId)} alt="" />{providerDisplayName(source.providerId)}</strong>
+                                      <span class="text-xs text-secondary-foreground">{t('common.count.sessions', { count: source.sessionsCount })} · {t('common.count.projects', { count: source.projectsCount })} · {t('common.count.messages', { count: source.messagesCount })}</span>
                                   </div>
                               {/if}
                           {/each}
                       </div>
                   {/if}
                   <div class="flex flex-wrap gap-2">
-                      <button class="min-h-8 cursor-pointer rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60" type="button" onclick={() => runSearchIndexAction('refresh')} disabled={isIndexActionRunning}>
+                      <button class="settings-action" type="button" onclick={() => runSearchIndexAction('refresh')} disabled={isIndexActionRunning}>
                           {t('actions.sync')}
                       </button>
-                      <button class="min-h-8 cursor-pointer rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60" type="button" onclick={() => runSearchIndexAction('rebuild')} disabled={isIndexActionRunning}>
+                      <button class="settings-action" type="button" onclick={() => runSearchIndexAction('rebuild')} disabled={isIndexActionRunning}>
                           {t('actions.rebuild')}
                       </button>
                   </div>
               </div>
           {:else if indexModalTab === 'providers'}
-              <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-4 pb-3 [scrollbar-gutter:stable]">
-                  <div class="grid shrink-0 grid-cols-1 content-start gap-2 p-0">
-                      {#if isProviderPathsLoading}
-                          <div class="col-span-full rounded-md border border-dashed border-border bg-muted px-4 py-8 text-center text-muted-foreground">{t('index.loading_provider_paths')}</div>
-                      {:else if providerPaths.length === 0}
-                          <div class="col-span-full rounded-md border border-dashed border-border bg-muted px-4 py-8 text-center text-muted-foreground">{t('index.no_provider_paths')}</div>
-                      {:else}
-                          {#each groupedProviderPaths() as provider, index}
-                              {#if index === primaryProviderPaths().length && otherProviderPaths().length > 0}
-                                  <button
-                                      class={cn('col-span-full flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-border bg-muted/72 px-3 text-xs font-semibold text-muted-foreground hover:bg-hover hover:text-secondary-foreground')}
-                                      type="button"
-                                      aria-expanded={isOtherProviderPathsExpanded}
-                                      onclick={() => isOtherProviderPathsExpanded = !isOtherProviderPathsExpanded}
-                                  >
-                                      <span>{t('common.other_count', { count: otherProviderPaths().length })}</span>
-                                      <span class={cn('shrink-0 transition-transform duration-200', isOtherProviderPathsExpanded && 'rotate-180')} aria-hidden="true"><ChevronDown size={16} /></span>
-                                  </button>
-                              {/if}
-                              <div
-                                  class={cn('flex flex-col gap-2 rounded-sm border border-divider bg-muted p-3', (!provider.exists || !provider.readable) && !isOtherProviderPathsExpanded && 'hidden')}
-                              >
-                                  <div class="flex items-start justify-between gap-2 max-sm:flex-col max-sm:items-start">
-                                      <div class="flex min-w-0 flex-row items-center gap-2">
-                                          <strong class="text-lg leading-[1.3] font-medium text-foreground">{providerDisplayName(provider.providerId)}</strong>
-                                          <img class="order-first size-5 shrink-0 object-contain" src={providerIconSrc(provider.providerId)} alt="" />
+              {#snippet pathRows(paths: api.ProviderPathInfo[])}
+                  <div class="settings-group divide-y divide-border">
+                      {#each paths as provider (provider.providerId)}
+                          {@const id = provider.providerId}
+                          {@const name = providerDisplayName(id)}
+                          {@const readable = provider.exists && provider.readable}
+                          <div class="px-3.5 py-2.5">
+                              <div class="flex items-center gap-2.5">
+                                  <img class="size-[18px] shrink-0 object-contain" src={providerIconSrc(id)} alt="" />
+                                  <div class="min-w-0 flex-1">
+                                      <div class="flex flex-wrap items-center gap-x-2 text-[14px] font-medium leading-5">
+                                          {name}
+                                          {#if !readable}<span class="inline-flex items-center gap-1 text-xs font-normal text-accent-red"><CircleAlert size={12} />{t('index.path_unavailable')}</span>{/if}
                                       </div>
-                                      <div class="flex flex-wrap items-center justify-end gap-2 max-sm:justify-start">
-                                          <span class="whitespace-nowrap rounded-full border border-border bg-transparent px-2 py-[3px] text-sm text-secondary-foreground">{providerPathSourceLabel(provider.source)}</span>
-                                          <span
-                                              class={cn(
-                                                  'whitespace-nowrap rounded-full border border-transparent px-2 py-[3px] text-sm',
-                                                  provider.exists && provider.readable
-                                                      ? 'bg-accent-green/6 text-accent-green'
-                                                      : 'bg-accent-red/6 text-accent-red'
-                                              )}
-                                          >
-                                              {provider.exists && provider.readable ? t('index.path_readable') : t('index.path_unavailable')}
-                                          </span>
-                                      </div>
+                                      {#if editingPath?.id !== id}
+                                          <div class="mt-0.5 truncate text-xs text-secondary-foreground" title={provider.path}>{provider.path}</div>
+                                      {/if}
                                   </div>
-                                  <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 max-sm:grid-cols-1">
-                                      <input
-                                          class="min-h-9 w-full min-w-0 rounded-sm border border-border bg-muted px-3 text-base text-foreground outline-none focus:border-accent-blue focus:ring-[3px] focus:ring-accent-blue/16 disabled:cursor-not-allowed disabled:opacity-72"
-                                          aria-label={t('index.provider_path')}
-                                          value={providerPathDrafts[provider.providerId] ?? provider.path}
-                                          disabled={provider.source === 'env' || providerPathSaving === provider.providerId}
-                                          oninput={(event) => updateProviderPathDraft(provider.providerId, (event.currentTarget as HTMLInputElement).value)}
-                                      />
-                                      <div class="flex items-center justify-end gap-1 max-sm:justify-start">
-                                          <button
-                                              class="inline-flex size-8 min-h-8 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
-                                              type="button"
-                                              title={t('actions.copy_path')}
-                                              aria-label={t('actions.copy_path')}
-                                              onclick={() => copyText(provider.path, keyMessage('toast.provider_path_copied'))}
-                                          >
-                                              <Copy size={16} />
-                                          </button>
-                                          {#if !isWebMode}
-                                              <button
-                                                  class="inline-flex size-8 min-h-8 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
-                                                  type="button"
-                                                  title={fileManagerOpenLabel()}
-                                                  aria-label={fileManagerOpenLabel()}
-                                                  onclick={() => void openProviderPath(provider.path)}
-                                                  disabled={!provider.exists}
-                                              >
-                                                  <FolderOpen size={16} />
-                                              </button>
-                                              <button
-                                                  class="inline-flex size-8 min-h-8 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
-                                                  type="button"
-                                                  title={providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.choose_folder')}
-                                                  aria-label={providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.choose_folder')}
-                                                  onclick={() => void chooseProviderDirectory(provider.providerId)}
-                                                  disabled={provider.source === 'env' || providerPathSaving === provider.providerId}
-                                              >
-                                                  <FolderSearch size={16} />
-                                              </button>
-                                          {/if}
-                                          <button
-                                              class="inline-flex size-8 min-h-8 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
-                                              type="button"
-                                              title={providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.save')}
-                                              aria-label={providerPathSaving === provider.providerId ? t('actions.saving') : t('actions.save')}
-                                              onclick={() => void saveProviderPath(provider.providerId)}
-                                              disabled={provider.source === 'env' || providerPathSaving === provider.providerId}
-                                          >
-                                              {#if providerPathSaving === provider.providerId}<LoaderCircle class="animate-spin" size={16} />{:else}<Save size={16} />{/if}
-                                          </button>
-                                          <button
-                                              class="inline-flex size-8 min-h-8 cursor-pointer items-center justify-center rounded-sm border border-transparent bg-transparent p-0 text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
-                                              type="button"
-                                              title={t('actions.reset')}
-                                              aria-label={t('actions.reset')}
-                                              onclick={() => void resetProviderPath(provider.providerId)}
-                                              disabled={provider.source !== 'override' || providerPathSaving === provider.providerId}
-                                          >
-                                              <RotateCcw size={16} />
-                                          </button>
-                                      </div>
+                                  <span class="text-xs text-secondary-foreground">{providerPathSourceLabel(provider.source)}</span>
+                                  <div class="relative shrink-0">
+                                      <button id="path-actions-{id}" class={cn('flex size-7 cursor-pointer items-center justify-center rounded-[6px] text-secondary-foreground hover:bg-hover hover:text-foreground disabled:opacity-50', pathMenu?.id === id && 'bg-muted text-foreground')} type="button" aria-label={t('index.path_actions', { name })} title={t('index.path_actions', { name })} aria-expanded={pathMenu?.id === id} disabled={!!providerPathSaving || !!editingPath} onclick={(event) => void togglePathMenu(event, id)}>
+                                          {#if providerPathSaving === id}<LoaderCircle class="animate-spin" size={15} />{:else}<Ellipsis size={17} />{/if}
+                                      </button>
+                                      {#if pathMenu?.id === id}
+                                          <div id="path-actions" class={cn('absolute right-0 z-10 w-max max-w-[72vw] min-w-40 overflow-y-auto rounded-sm border border-border bg-card p-1 shadow-md', pathMenu.above ? 'bottom-[calc(100%+4px)]' : 'top-[calc(100%+4px)]')} style:max-height="{pathMenu.height}px" role="group" aria-label={t('index.path_actions', { name })}>
+                                              <button type="button" onclick={() => copyText(provider.path, keyMessage('toast.provider_path_copied'))}><Copy size={14} />{t('actions.copy_path')}</button>
+                                              {#if !isWebMode}
+                                                  <button type="button" disabled={!provider.exists} onclick={() => void openProviderPath(provider.path)}><FolderOpen size={14} />{fileManagerOpenLabel()}</button>
+                                              {/if}
+                                              {#if provider.source !== 'env'}
+                                                  <button type="button" onclick={() => void editProviderPath(provider)}><Pencil size={14} />{t('actions.edit_path')}</button>
+                                                  {#if !isWebMode}
+                                                      <button type="button" onclick={() => void chooseProviderDirectory(id)}><FolderSearch size={14} />{t('actions.choose_folder')}</button>
+                                                  {/if}
+                                              {/if}
+                                              {#if provider.source === 'override'}
+                                                  <button type="button" onclick={() => void resetProviderPath(id)}><RotateCcw size={14} />{t('actions.reset')}</button>
+                                              {/if}
+                                          </div>
+                                      {/if}
                                   </div>
                               </div>
-                          {/each}
-                      {/if}
+                              {#if editingPath?.id === id}
+                                  <form class="mt-2 flex flex-wrap justify-end gap-2 sm:pl-7" onsubmit={(event) => { event.preventDefault(); void saveProviderPath(id); }}>
+                                      <input id="edit-provider-path" class="h-8 min-w-0 flex-1 rounded-[6px] border border-border bg-muted px-2.5 text-[13px] max-sm:basis-full" aria-label={t('index.provider_path')} bind:value={editingPath.path} disabled={!!providerPathSaving} />
+                                      <button class="settings-action" type="button" disabled={!!providerPathSaving} onclick={() => void closePathAction(id)}>{t('actions.cancel')}</button>
+                                      <button class="settings-action" type="submit" disabled={!!providerPathSaving || !editingPath.path.trim() || editingPath.path.trim() === provider.path}>{t('actions.save')}</button>
+                                  </form>
+                              {/if}
+                          </div>
+                      {/each}
                   </div>
+              {/snippet}
+              <div class="settings-body" bind:this={pathList}>
+                  {#if isProviderPathsLoading || !providerPaths.length}
+                      <p class="py-8 text-center text-xs text-secondary-foreground">{t(isProviderPathsLoading ? 'index.loading_provider_paths' : 'index.no_provider_paths')}</p>
+                  {:else}
+                      {#if primaryPaths.length}{@render pathRows(primaryPaths)}{/if}
+                      {#if otherPaths.length}
+                          <section>
+                              <button class="mb-2 flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] px-1 text-xs font-medium text-secondary-foreground hover:text-foreground" type="button" aria-expanded={isOtherProviderPathsExpanded} onclick={() => { isOtherProviderPathsExpanded = !isOtherProviderPathsExpanded; if (otherPaths.some(p => p.providerId === editingPath?.id)) editingPath = null; }}>
+                                  <ChevronRight size={13} class={cn('transition-transform', isOtherProviderPathsExpanded && 'rotate-90')} />{t('common.other_count', { count: otherPaths.length })}
+                              </button>
+                              {#if isOtherProviderPathsExpanded}{@render pathRows(otherPaths)}{/if}
+                          </section>
+                      {/if}
+                  {/if}
               </div>
           {:else if indexModalTab === 'about'}
-              <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-4 pb-3 [scrollbar-gutter:stable]">
-                  <div class="flex flex-col gap-3 rounded-sm bg-muted p-4">
-                      <div class="flex items-center justify-between gap-3 max-sm:flex-col max-sm:items-start">
-                          <span class="text-base text-secondary-foreground">{t('about.current_version')}</span>
-                          <strong class="text-3xl text-foreground">v{appVersionInfo?.version ?? APP_VERSION}</strong>
-                      </div>
-                      <div class="grid grid-cols-3 gap-4 max-sm:grid-cols-1">
-                          <div class="flex min-w-0 flex-col gap-2">
-                              <span class="text-base text-secondary-foreground">{t('about.runtime')}</span>
-                              <strong class="truncate text-lg text-foreground">{appVersionInfo?.runtime ?? (isWebMode ? 'web' : 'desktop')}</strong>
-                          </div>
-                          <div class="flex min-w-0 flex-col gap-2">
-                              <span class="text-base text-secondary-foreground">{t('about.platform')}</span>
-                              <strong class="truncate text-lg text-foreground">{appVersionInfo?.platform ?? document.documentElement.dataset.platform ?? 'unknown'}</strong>
-                          </div>
-                          <div class="flex min-w-0 flex-col gap-2">
-                              <span class="text-base text-secondary-foreground">{t('about.channel')}</span>
-                              <strong class="truncate text-lg text-foreground">{appVersionInfo?.updateChannel ?? (isWebMode ? 'docker-image' : 'desktop-release')}</strong>
-                          </div>
-                      </div>
-                  </div>
-
-                  <div class="flex flex-col gap-3 rounded-sm bg-muted p-4">
-                      <div class="flex items-center justify-between gap-3 max-sm:flex-col max-sm:items-start">
+              <div class="settings-body">
+                  <section class="settings-group flex flex-col gap-4 p-4">
+                      <div class="flex items-center gap-3">
+                          <img src="./icon.png" alt="" class="size-12 object-contain drop-shadow-[0_1px_3px_rgba(0,0,0,0.22)]" />
                           <div>
-                              <h4 class="text-xl text-foreground">{t('about.updates')}</h4>
+                              <h5 class="text-[16px] font-semibold">ACLIV</h5>
+                              <span class="text-xs text-secondary-foreground">{t('about.current_version')} · v{appVersionInfo?.version ?? APP_VERSION}</span>
+                          </div>
+                      </div>
+                      <div class="grid grid-cols-3 gap-4 border-t border-border pt-3 max-sm:grid-cols-1">
+                          <div class="flex min-w-0 flex-col gap-0.5">
+                              <span class="text-[11px] leading-[1.4] text-secondary-foreground">{t('about.runtime')}</span>
+                              <strong class="truncate text-[13px] font-medium text-foreground">{appVersionInfo?.runtime ?? (isWebMode ? 'web' : 'desktop')}</strong>
+                          </div>
+                          <div class="flex min-w-0 flex-col gap-0.5">
+                              <span class="text-[11px] leading-[1.4] text-secondary-foreground">{t('about.platform')}</span>
+                              <strong class="truncate text-[13px] font-medium text-foreground">{appVersionInfo?.platform ?? document.documentElement.dataset.platform ?? 'unknown'}</strong>
+                          </div>
+                          <div class="flex min-w-0 flex-col gap-0.5">
+                              <span class="text-[11px] leading-[1.4] text-secondary-foreground">{t('about.channel')}</span>
+                              <strong class="truncate text-[13px] font-medium text-foreground">{appVersionInfo?.updateChannel ?? (isWebMode ? 'docker-image' : 'desktop-release')}</strong>
+                          </div>
+                      </div>
+                  </section>
+
+                  <section class="settings-group flex flex-col gap-3 p-4">
+                      <div class="flex flex-wrap items-center justify-between gap-3">
+                          <div class="flex min-w-[180px] flex-1 flex-col gap-0.5">
+                              <h4 class="text-[14px] font-medium leading-[1.45] text-foreground">{t('about.updates')}</h4>
                               {#if latestRelease}
-                                  <p class="text-base text-secondary-foreground">{t('about.latest_version')}: {latestRelease.tagName}</p>
+                                  <p class="text-xs leading-[1.45] text-secondary-foreground">{t('about.latest_version')}: {latestRelease.tagName}</p>
                               {:else}
-                                  <p class="text-base text-secondary-foreground">{isWebMode ? t('about.web_update_hint') : t('about.update_hint')}</p>
+                                  <p class="text-xs leading-[1.45] text-secondary-foreground">{isWebMode ? t('about.web_update_hint') : t('about.update_hint')}</p>
                               {/if}
                           </div>
                           <button
-                              class="min-h-8 cursor-pointer rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+                              class="settings-action"
                               type="button"
                               onclick={() => void checkForUpdates()}
                               disabled={updateStatus === 'checking' || updateStatus === 'updating' || updateStatus === 'restarting'}
                           >
+                              <RotateCw size={12} class={updateStatus === 'checking' ? 'animate-spin' : undefined} />
                               {getUpdateButtonLabel()}
                           </button>
                       </div>
 
                       {#if updateStatus === 'available' && latestRelease}
-                          <div class="flex flex-col gap-2 rounded-sm border border-accent-blue/24 bg-accent-blue/10 p-4">
-                              <strong>{isWebMode ? t('about.web_update_ready') : t('about.update_available', { version: latestRelease.tagName })}</strong>
-                              <p class="text-base leading-[1.5] text-secondary-foreground">{isWebMode ? t('about.web_update_guidance') : t('about.desktop_update_guidance')}</p>
+                          <div class="flex flex-col gap-1.5 rounded-[6px] border border-accent-blue/24 bg-accent-blue/10 p-3">
+                              <strong class="text-[13px] font-medium text-foreground">{isWebMode ? t('about.web_update_ready') : t('about.update_available', { version: latestRelease.tagName })}</strong>
+                              <p class="text-xs leading-[1.5] text-secondary-foreground">{isWebMode ? t('about.web_update_guidance') : t('about.desktop_update_guidance')}</p>
                               <div class="flex flex-wrap items-center gap-2">
                                   {#if isWebMode}
-                                      <button class="min-h-8 cursor-pointer rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60" type="button" onclick={() => void copyWebUpdateCommand()}>
+                                      <button class="settings-action" type="button" onclick={() => void copyWebUpdateCommand()}>
                                           {t('about.copy_update_command')}
                                       </button>
                                   {/if}
-                                  <a class="inline-flex min-h-8 items-center rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground no-underline transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground" href={latestRelease.url} target="_blank" rel="noreferrer">
+                                  <a class="settings-action" href={latestRelease.url} target="_blank" rel="noreferrer">
                                       {t('about.open_release')}
                                   </a>
                               </div>
                           </div>
                       {:else if updateStatus === 'unknown' && webUpdateInfo}
-                          <div class="flex flex-col gap-2 rounded-sm border border-accent-blue/24 bg-accent-blue/10 p-4">
-                              <strong>{t('about.web_latest_checked')}</strong>
-                              <p class="text-base leading-[1.5] text-secondary-foreground">{t('about.web_update_unknown_guidance')}</p>
+                          <div class="flex flex-col gap-1.5 rounded-[6px] border border-accent-blue/24 bg-accent-blue/10 p-3">
+                              <strong class="text-[13px] font-medium text-foreground">{t('about.web_latest_checked')}</strong>
+                              <p class="text-xs leading-[1.5] text-secondary-foreground">{t('about.web_update_unknown_guidance')}</p>
                               <div class="flex flex-wrap items-center gap-2">
-                                  <button class="min-h-8 cursor-pointer rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60" type="button" onclick={() => void copyWebUpdateCommand()}>
+                                  <button class="settings-action" type="button" onclick={() => void copyWebUpdateCommand()}>
                                       {t('about.copy_update_command')}
                                   </button>
-                                  <a class="inline-flex min-h-8 items-center rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground no-underline transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground" href={webUpdateInfo.releaseUrl} target="_blank" rel="noreferrer">
+                                  <a class="settings-action" href={webUpdateInfo.releaseUrl} target="_blank" rel="noreferrer">
                                       {t('about.open_release')}
                                   </a>
                               </div>
                           </div>
                       {:else if updateStatus === 'updating' || updateStatus === 'restarting'}
-                          <div class="flex flex-col gap-2 rounded-sm border border-accent-blue/24 bg-accent-blue/10 p-4">
-                              <strong>{updateStatus === 'restarting' ? t('about.restarting') : t('about.updating')}</strong>
+                          <div class="flex flex-col gap-1.5 rounded-[6px] border border-accent-blue/24 bg-accent-blue/10 p-3">
+                              <strong class="text-[13px] font-medium text-foreground">{updateStatus === 'restarting' ? t('about.restarting') : t('about.updating')}</strong>
                               {#if getUpdateProgressText()}
-                                  <p class="text-base leading-[1.5] text-secondary-foreground">{getUpdateProgressText()}</p>
+                                  <p class="text-xs leading-[1.5] text-secondary-foreground">{getUpdateProgressText()}</p>
                               {/if}
                           </div>
                       {:else if updateStatus === 'current'}
-                          <div class="flex flex-col gap-2 rounded-sm border border-accent-green/26 bg-accent-green/10 p-4">
-                              <strong>{t('about.up_to_date')}</strong>
+                          <div class="flex flex-col gap-1.5 rounded-[6px] border border-accent-green/26 bg-accent-green/10 p-3">
+                              <strong class="text-[13px] font-medium text-foreground">{t('about.up_to_date')}</strong>
                           </div>
                       {:else if updateStatus === 'error'}
-                          <div class="flex flex-col gap-2 rounded-sm border border-accent-red/28 bg-accent-red/10 p-4">
-                              <strong>{t('about.check_failed')}</strong>
+                          <div class="flex flex-col gap-1.5 rounded-[6px] border border-accent-red/28 bg-accent-red/10 p-3">
+                              <strong class="text-[13px] font-medium text-foreground">{t('about.check_failed')}</strong>
                               {#if updateError}
-                                  <p class="text-base leading-[1.5] text-secondary-foreground">{resolveMessage(updateError)}</p>
+                                  <p class="text-xs leading-[1.5] text-secondary-foreground">{resolveMessage(updateError)}</p>
                               {/if}
                               <div class="flex flex-wrap items-center gap-2">
-                                  <a class="inline-flex min-h-8 items-center rounded-sm border border-border bg-muted px-3 text-base text-secondary-foreground no-underline transition-colors duration-150 hover:border-border-light hover:bg-hover hover:text-foreground" href="https://github.com/occva/acliv/releases/latest" target="_blank" rel="noreferrer">
+                                  <a class="settings-action" href="https://github.com/occva/acliv/releases/latest" target="_blank" rel="noreferrer">
                                       {t('about.open_release')}
                                   </a>
                               </div>
                           </div>
                       {/if}
-                  </div>
+                  </section>
               </div>
           {:else}
-              <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
-                  <div class="grid shrink-0 grid-cols-2 gap-3 px-4 pb-1 max-sm:grid-cols-1">
-                      <div class="flex flex-row items-center gap-2 whitespace-nowrap text-sm text-secondary-foreground max-sm:w-full">
-                          <span>{t('common.provider')}</span>
+              <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
+                  <div class="grid shrink-0 grid-cols-2 gap-3 px-6 pb-1 max-sm:grid-cols-1 max-sm:px-4">
+                      <div class="flex flex-row items-center gap-2 whitespace-nowrap text-xs text-secondary-foreground max-sm:w-full">
+                          <span class="shrink-0">{t('common.provider')}</span>
                           <div class="relative min-w-0 flex-1 max-sm:w-full max-sm:flex-none max-sm:basis-auto">
                               <button
-                                  class={cn('flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-background px-3 text-left text-sm font-semibold text-foreground shadow-none transition-colors duration-150 hover:border-border-light hover:bg-hover', isIndexProviderDropdownOpen && 'border-accent-blue ring-[3px] ring-accent-blue/16')}
+                                  class={cn('flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] border border-border bg-muted px-2.5 text-left text-[13px] text-foreground transition-colors duration-150 hover:bg-hover', isIndexProviderDropdownOpen && 'border-accent-blue ring-2 ring-accent-blue/15')}
                                   type="button"
                                   onclick={toggleIndexProviderDropdown}
                                   aria-expanded={isIndexProviderDropdownOpen}
                               >
-                                  <span class="min-w-0 flex-1 truncate tracking-normal">{indexProviderFilterLabel()}</span>
-                                  <span class={cn('shrink-0 transition-transform duration-200', isIndexProviderDropdownOpen && 'rotate-180')}><ChevronDown size={16} /></span>
+                                  <span class="min-w-0 flex-1 truncate">{indexProviderFilterLabel()}</span>
+                                  <span class={cn('shrink-0 transition-transform duration-200', isIndexProviderDropdownOpen && 'rotate-180')}><ChevronDown size={13} /></span>
                               </button>
-                              <div class={cn('absolute top-[calc(100%+4px)] left-0 right-0 z-[140] max-h-[216px] flex-col overflow-y-auto rounded-md border border-border bg-background p-1 shadow-md', isIndexProviderDropdownOpen ? 'flex' : 'hidden')}>
+                              <div class={cn('absolute top-[calc(100%+4px)] left-0 right-0 z-[140] max-h-[216px] flex-col overflow-y-auto rounded-lg border border-border bg-card p-1 shadow-md', isIndexProviderDropdownOpen ? 'flex' : 'hidden')}>
                                   <button
-                                      class={cn('min-h-9 w-full cursor-pointer truncate rounded-sm border-none px-3 text-left text-base transition-colors duration-150', indexLibraryProviderFilter === 'all' ? 'bg-primary text-primary-foreground' : 'bg-transparent text-foreground hover:bg-hover')}
+                                      class={cn('flex h-8 w-full cursor-pointer items-center truncate rounded-[6px] border-none px-2.5 text-left text-[13px] transition-colors duration-150', indexLibraryProviderFilter === 'all' ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-foreground hover:bg-muted')}
                                       type="button"
                                       onclick={(event) => void chooseIndexProviderFilter('all', event)}
                                   >
@@ -4144,7 +4122,7 @@
                                   </button>
                                   {#each indexedProviderOptions() as source}
                                       <button
-                                          class={cn('min-h-9 w-full cursor-pointer truncate rounded-sm border-none px-3 text-left text-base transition-colors duration-150', indexLibraryProviderFilter === source ? 'bg-primary text-primary-foreground' : 'bg-transparent text-foreground hover:bg-hover')}
+                                          class={cn('flex h-8 w-full cursor-pointer items-center truncate rounded-[6px] border-none px-2.5 text-left text-[13px] transition-colors duration-150', indexLibraryProviderFilter === source ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-foreground hover:bg-muted')}
                                           type="button"
                                           onclick={(event) => void chooseIndexProviderFilter(source, event)}
                                       >
@@ -4154,21 +4132,21 @@
                               </div>
                           </div>
                       </div>
-                      <div class="flex flex-row items-center gap-2 whitespace-nowrap text-sm text-secondary-foreground max-sm:w-full">
-                          <span>{t('common.project')}</span>
+                      <div class="flex flex-row items-center gap-2 whitespace-nowrap text-xs text-secondary-foreground max-sm:w-full">
+                          <span class="shrink-0">{t('common.project')}</span>
                           <div class="relative min-w-0 flex-1 max-sm:w-full max-sm:flex-none max-sm:basis-auto">
                               <button
-                                  class={cn('flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-background px-3 text-left text-sm font-semibold text-foreground shadow-none transition-colors duration-150 hover:border-border-light hover:bg-hover', isIndexProjectDropdownOpen && 'border-accent-blue ring-[3px] ring-accent-blue/16')}
+                                  class={cn('flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] border border-border bg-muted px-2.5 text-left text-[13px] text-foreground transition-colors duration-150 hover:bg-hover', isIndexProjectDropdownOpen && 'border-accent-blue ring-2 ring-accent-blue/15')}
                                   type="button"
                                   onclick={toggleIndexProjectDropdown}
                                   aria-expanded={isIndexProjectDropdownOpen}
                               >
-                                  <span class="min-w-0 flex-1 truncate tracking-normal">{indexProjectFilterLabel()}</span>
-                                  <span class={cn('shrink-0 transition-transform duration-200', isIndexProjectDropdownOpen && 'rotate-180')}><ChevronDown size={16} /></span>
+                                  <span class="min-w-0 flex-1 truncate">{indexProjectFilterLabel()}</span>
+                                  <span class={cn('shrink-0 transition-transform duration-200', isIndexProjectDropdownOpen && 'rotate-180')}><ChevronDown size={13} /></span>
                               </button>
-                              <div class={cn('absolute top-[calc(100%+4px)] left-0 right-0 z-[140] max-h-[216px] flex-col overflow-y-auto rounded-md border border-border bg-background p-1 shadow-md', isIndexProjectDropdownOpen ? 'flex' : 'hidden')}>
+                              <div class={cn('absolute top-[calc(100%+4px)] left-0 right-0 z-[140] max-h-[216px] flex-col overflow-y-auto rounded-lg border border-border bg-card p-1 shadow-md', isIndexProjectDropdownOpen ? 'flex' : 'hidden')}>
                                   <button
-                                      class={cn('min-h-9 w-full cursor-pointer truncate rounded-sm border-none px-3 text-left text-base transition-colors duration-150', indexLibraryProjectFilter === 'all' ? 'bg-primary text-primary-foreground' : 'bg-transparent text-foreground hover:bg-hover')}
+                                      class={cn('flex h-8 w-full cursor-pointer items-center truncate rounded-[6px] border-none px-2.5 text-left text-[13px] transition-colors duration-150', indexLibraryProjectFilter === 'all' ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-foreground hover:bg-muted')}
                                       type="button"
                                       onclick={(event) => void chooseIndexProjectFilter('all', event)}
                                   >
@@ -4176,7 +4154,7 @@
                                   </button>
                                   {#each indexProjectOptions as project}
                                       <button
-                                          class={cn('min-h-9 w-full cursor-pointer truncate rounded-sm border-none px-3 text-left text-base transition-colors duration-150', indexLibraryProjectFilter === project.project ? 'bg-primary text-primary-foreground' : 'bg-transparent text-foreground hover:bg-hover')}
+                                          class={cn('flex h-8 w-full cursor-pointer items-center truncate rounded-[6px] border-none px-2.5 text-left text-[13px] transition-colors duration-150', indexLibraryProjectFilter === project.project ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-foreground hover:bg-muted')}
                                           type="button"
                                           title={project.project}
                                           onclick={(event) => void chooseIndexProjectFilter(project.project, event)}
@@ -4189,26 +4167,26 @@
                       </div>
                   </div>
 
-                  <div class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-contain px-4 pb-2 [scrollbar-gutter:stable]">
+                  <div class="flex min-h-0 flex-1 flex-col divide-y divide-border overflow-y-auto overscroll-contain px-6 pb-1 max-sm:px-4">
                       {#if isIndexLibraryLoading}
-                          <div class="col-span-full rounded-md border border-dashed border-border bg-muted px-4 py-8 text-center text-muted-foreground">{t('index.loading_sessions')}</div>
+                          <div class="col-span-full rounded-lg border border-dashed border-border bg-card px-4 py-8 text-center text-xs text-secondary-foreground">{t('index.loading_sessions')}</div>
                       {:else if indexLibraryItems.length === 0}
-                          <div class="col-span-full rounded-md border border-dashed border-border bg-muted px-4 py-8 text-center text-muted-foreground">{t('index.no_sessions')}</div>
+                          <div class="col-span-full rounded-lg border border-dashed border-border bg-card px-4 py-8 text-center text-xs text-secondary-foreground">{t('index.no_sessions')}</div>
                       {:else}
                           {#each indexLibraryItems as item}
-                              <button class="flex w-full shrink-0 cursor-pointer flex-col gap-2 rounded-sm border border-divider bg-muted p-3 text-left text-inherit transition-colors duration-150 hover:border-border hover:bg-hover" type="button" onclick={() => handleIndexSessionClick(item)}>
+                              <button class="flex w-full shrink-0 cursor-pointer flex-col gap-1.5 px-2 py-3 text-left text-inherit transition-colors hover:bg-hover" type="button" onclick={() => handleIndexSessionClick(item)}>
                                   <div class="flex items-center justify-between gap-2 max-sm:flex-col max-sm:items-start">
-                                      <strong class="min-w-0 truncate text-base font-medium text-foreground">{indexedSessionTitle(item)}</strong>
-                                      <span class="inline-flex min-h-5 shrink-0 items-center rounded-full border border-transparent bg-muted px-2 text-xs font-medium text-secondary-foreground">{providerDisplayName(item.providerId)}</span>
+                                      <strong class="min-w-0 truncate text-[13px] font-medium leading-[1.4] text-foreground">{indexedSessionTitle(item)}</strong>
+                                      <span class="inline-flex shrink-0 items-center gap-1.5 text-xs text-secondary-foreground"><img class="size-3.5 object-contain" src={providerIconSrc(item.providerId)} alt="" />{providerDisplayName(item.providerId)}</span>
                                   </div>
-                                  <div class="flex flex-wrap items-center gap-2">
-                                      <span class="inline-flex max-w-full items-center gap-1 whitespace-nowrap last:text-muted-foreground"><Folder size={12} /> {item.projectName || baseName(item.project) || item.project}</span>
-                                      {#if item.providerId === 'hermes' && item.summary}<span class="inline-flex max-w-full items-center gap-1 whitespace-nowrap last:text-muted-foreground">{item.summary}</span>{/if}
-                                      <span class="inline-flex max-w-full items-center gap-1 whitespace-nowrap last:text-muted-foreground"><MessageSquare size={12} /> {t('common.count.messages', { count: item.messageCount })}</span>
-                                      <span class="inline-flex max-w-full items-center gap-1 whitespace-nowrap last:text-muted-foreground"><Clock size={12} /> {formatTimestamp(item.lastActiveAt ?? item.createdAt)}</span>
+                                  <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-secondary-foreground">
+                                      <span class="inline-flex min-w-0 max-w-full items-center gap-1.5" title={item.project}><Folder size={12} /><span class="truncate">{item.projectName || baseName(item.project) || item.project}</span></span>
+                                      {#if item.providerId === 'hermes' && item.summary}<span class="max-w-full truncate" title={item.summary}>{item.summary}</span>{/if}
+                                      <span class="inline-flex max-w-full items-center gap-1.5 whitespace-nowrap"><MessageSquare size={12} /> {t('common.count.messages', { count: item.messageCount })}</span>
+                                      <span class="inline-flex max-w-full items-center gap-1.5 whitespace-nowrap"><Clock size={12} /> {formatTimestamp(item.lastActiveAt ?? item.createdAt)}</span>
                                   </div>
                                   {#if item.model}
-                                      <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                                      <div class="flex flex-wrap items-center gap-2 text-[11px] text-secondary-foreground">
                                           <span>{t('common.model')}: {item.model}</span>
                                       </div>
                                   {/if}
@@ -4217,35 +4195,33 @@
                       {/if}
                   </div>
 
-                  <div class="flex shrink-0 items-center justify-between gap-3 border-t border-divider px-4 pt-2 pb-3">
-                      <span class="text-base text-secondary-foreground">{indexPaginationText}</span>
-                      <div class="flex items-center gap-2">
+                  <div class="flex shrink-0 items-center justify-between gap-3 border-t border-border px-6 pt-2.5 pb-4 max-sm:px-4">
+                      <span class="text-xs text-secondary-foreground">{indexPaginationText}</span>
+                      <div class="flex items-center gap-1.5">
                           <button
-                              class="inline-flex size-8 cursor-pointer items-center justify-center rounded-sm border border-border bg-muted p-0 text-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
+                              class="inline-flex size-7 cursor-pointer items-center justify-center rounded-[6px] border border-border bg-muted p-0 text-foreground transition-colors duration-150 enabled:hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
                               type="button"
                               title={t('actions.previous')}
                               aria-label={t('actions.previous')}
                               onclick={() => void changeIndexLibraryPage(indexLibraryPage - 1)}
                               disabled={isIndexLibraryLoading || indexLibraryPage <= 1}
                           >
-                              <ChevronLeft size={16} />
+                              <ChevronLeft size={14} />
                           </button>
                           <button
-                              class="inline-flex size-8 cursor-pointer items-center justify-center rounded-sm border border-border bg-muted p-0 text-foreground transition-colors duration-150 enabled:hover:border-border-light enabled:hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
+                              class="inline-flex size-7 cursor-pointer items-center justify-center rounded-[6px] border border-border bg-muted p-0 text-foreground transition-colors duration-150 enabled:hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
                               type="button"
                               title={t('actions.next')}
                               aria-label={t('actions.next')}
                               onclick={() => void changeIndexLibraryPage(indexLibraryPage + 1)}
                               disabled={isIndexLibraryLoading || indexLibraryPage >= indexLibraryPageCount}
                           >
-                              <ChevronRight size={16} />
+                              <ChevronRight size={14} />
                           </button>
                       </div>
                   </div>
               </div>
           {/if}
-          </div>
-          </div>
           </div>
       </div>
   </div>
