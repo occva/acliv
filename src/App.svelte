@@ -13,6 +13,8 @@
     type TranslationParams,
   } from './lib/i18n';
   import { cn } from './lib/utils';
+  import ToolCallGroup from './lib/components/ToolCallGroup.svelte';
+  import { groupToolCallBlocks, isToolBlock, type MessageBlock } from './lib/toolCalls';
   import {
     ArrowDownWideNarrow, ArrowLeft, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert,
     Clock, Copy, Database, Folder, FolderOpen, FolderSearch, Inbox, Info, ListFilter,
@@ -79,21 +81,6 @@
       content: string;
       timestamp: string;
       seq: number;
-      model?: string;
-      isError?: boolean;
-      truncated?: boolean;
-  }
-  interface MessageBlock {
-      role: string;
-      kind: string;
-      name?: string;
-      callId?: string;
-      content: string;
-      timestamp?: string;
-      seqStart: number;
-      seqEnd: number;
-      blocks?: MessageBlock[];
-      runCount?: number;
       model?: string;
       isError?: boolean;
       truncated?: boolean;
@@ -1717,57 +1704,10 @@
       return blocks;
   }
 
-  function buildToolGroupBlock(toolBlocks: MessageBlock[]): MessageBlock {
-      const runBlocks = toolBlocks.filter(block => block.kind === 'function_call' || block.kind === 'tool_use');
-
-      return {
-          role: 'assistant',
-          kind: 'tool_group',
-          content: '',
-          timestamp: toolBlocks[toolBlocks.length - 1]?.timestamp || toolBlocks[0]?.timestamp,
-          seqStart: toolBlocks[0]?.seqStart ?? 0,
-          seqEnd: toolBlocks[toolBlocks.length - 1]?.seqEnd ?? toolBlocks[0]?.seqStart ?? 0,
-          blocks: toolBlocks,
-          runCount: runBlocks.length || toolBlocks.length,
-          model: toolBlocks.find(block => block.model)?.model,
-          isError: toolBlocks.some(block => block.isError),
-          truncated: toolBlocks.some(block => block.truncated),
-      };
-  }
-
-  function groupToolCallBlocks(blocks: MessageBlock[]): MessageBlock[] {
-      const grouped: MessageBlock[] = [];
-
-      for (let index = 0; index < blocks.length; index += 1) {
-          const current = blocks[index];
-          if (!isFunctionCallLikeBlock(current)) {
-              grouped.push(current);
-              continue;
-          }
-
-          const toolBlocks = [current];
-          while (index + 1 < blocks.length && isFunctionCallLikeBlock(blocks[index + 1])) {
-              toolBlocks.push(blocks[index + 1]);
-              index += 1;
-          }
-
-          grouped.push(buildToolGroupBlock(toolBlocks));
-      }
-
-      return grouped;
-  }
-
   function transformConversation(conv: ConversationLike | null) {
       if (!conv) return null;
       const messages = conv.messages || [];
       return { ...conv, blocks: buildMessageBlocks(messages) };
-  }
-  function isFunctionCallLikeBlock(block: MessageBlock): boolean {
-      const kind = (block.kind || '').trim().toLowerCase();
-      return kind === 'function_call'
-          || kind === 'function_call_output'
-          || kind === 'tool_use'
-          || kind === 'tool_result';
   }
   function isFinalAnswerBlock(block: MessageBlock): boolean {
       if (block.kind !== 'message' || isInstructionContextBlock(block)) return false;
@@ -1775,16 +1715,12 @@
       return role === 'user' || role === 'human' || role === 'assistant';
   }
 
-  function getMountedConversationBlocks(blocks: MessageBlock[]): MessageBlock[] {
+  function getMountedConversationBlocks(blocks: MessageBlock[]) {
       if (!hasMountedProcessDetails) {
           return blocks.filter(isFinalAnswerBlock);
       }
 
-      if (hideFunctionCalls) {
-          return blocks.filter(block => !isFunctionCallLikeBlock(block));
-      }
-
-      return groupToolCallBlocks(blocks);
+      return groupToolCallBlocks(hideFunctionCalls ? blocks.filter(block => !isToolBlock(block)) : blocks);
   }
   function isBlockSearchMatch(block: MessageBlock): boolean {
       if (!activeSearchMatch) return false;
@@ -1797,13 +1733,10 @@
   }
 
 
-  type MessageBlockVariant = 'instruction' | 'tool-group' | 'tool-call' | 'tool-result' | 'assistant' | 'developer' | 'user';
+  type MessageBlockVariant = 'instruction' | 'tool-result' | 'assistant' | 'developer' | 'user';
 
   function getMessageBlockVariant(block: MessageBlock): MessageBlockVariant {
       if (isInstructionContextBlock(block)) return 'instruction';
-      if (block.kind === 'tool_group') return 'tool-group';
-      if (block.kind === 'function_call' || block.kind === 'tool_use') return 'tool-call';
-      if (block.kind === 'function_call_output' || block.kind === 'tool_result') return 'tool-result';
       const role = block.role.toLowerCase();
       if (role === 'assistant') return 'assistant';
       if (role === 'developer') return 'developer';
@@ -1813,8 +1746,6 @@
 
   const MESSAGE_BUBBLE_CLASS: Record<MessageBlockVariant, string> = {
       instruction: 'mr-auto w-full rounded-md border border-accent-yellow/20 bg-accent-yellow/6',
-      'tool-group': 'mr-auto w-full rounded-md border border-border bg-card',
-      'tool-call': 'mr-auto w-full rounded-md border border-accent-blue/20 bg-accent-blue/6',
       'tool-result': 'mr-auto w-full rounded-md border border-accent-green/20 bg-accent-green/6',
       assistant: 'mr-auto w-full rounded-none border-0 bg-transparent px-0.5 pb-2',
       developer: 'mr-auto w-full rounded-md border border-accent-yellow/20 bg-accent-yellow/6',
@@ -1828,11 +1759,6 @@
 
   function isAssistantMessageBlock(block: MessageBlock): boolean {
       return getMessageBlockVariant(block) === 'assistant';
-  }
-
-  function isCompactMessageBlock(block: MessageBlock): boolean {
-      const variant = getMessageBlockVariant(block);
-      return variant === 'tool-call' || variant === 'tool-result';
   }
 
   function isInstructionContextBlock(block: MessageBlock): boolean {
@@ -1902,28 +1828,6 @@
   function isCollapsibleBlock(block: MessageBlock): boolean {
       return block.kind !== 'message' || isInstructionContextBlock(block) || block.role.toLowerCase() === 'developer';
   }
-
-  function isToolGroupBlock(block: MessageBlock): boolean {
-      return block.kind === 'tool_group';
-  }
-
-  function isRawTextBlock(block: MessageBlock): boolean {
-      const kind = (block.kind || '').trim().toLowerCase();
-      return kind === 'function_call'
-          || kind === 'function_call_output'
-          || kind === 'tool_use'
-          || kind === 'tool_result';
-  }
-
-  function getToolGroupSummary(block: MessageBlock): string {
-      const runCount = block.runCount ?? block.blocks?.length ?? 0;
-      return t('detail.command_runs', { count: runCount });
-  }
-
-  function getToolGroupChildren(block: MessageBlock): MessageBlock[] {
-      return block.blocks ?? [];
-  }
-
 
   function scrollActiveSearchMatchIntoView() {
       setTimeout(() => {
@@ -2179,6 +2083,9 @@
           callId: m.callId,
           content: m.content,
           timestamp: formatTimestamp(m.ts),
+          model: m.model,
+          isError: m.isError,
+          truncated: m.truncated,
           seq: m.seq,
         })),
       };
@@ -3577,49 +3484,10 @@
                     bind:this={messagesContainerElement}
                 >
                     {#each getMountedConversationBlocks(currentConversation.blocks) as block}
-                        {#if isToolGroupBlock(block)}
-                            <details
-                                class={cn('message message-collapsible tool-group-message group overflow-hidden', getMessageBlockClass(block), !isFinalAnswerBlock(block) && 'process-detail')}
-                            >
-                                <summary class="flex min-h-[42px] cursor-pointer list-none flex-col justify-center gap-1 px-3 py-2 [&::-webkit-details-marker]:hidden" onclick={() => toggleMessageTimestamp(block.seqStart)}>
-                                    <div class="flex items-center justify-between gap-2">
-                                        <div class="flex min-w-0 flex-wrap items-center gap-2">
-                                            <span class="text-base font-semibold tracking-[-0.01em] text-secondary-foreground">{getToolGroupSummary(block)}</span>
-                                        </div>
-                                    </div>
-                                </summary>
-                                <div class="flex flex-col gap-2 border-t border-divider p-2">
-                                    {#each getToolGroupChildren(block) as toolBlock}
-                                        <details class={cn('message message-collapsible group overflow-hidden', getMessageBlockClass(toolBlock), 'm-0 rounded-sm')}>
-                                            <summary class="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 bg-transparent px-3 py-2 group-open:border-b group-open:border-divider [&::-webkit-details-marker]:hidden" onclick={() => toggleMessageTimestamp(toolBlock.seqStart)}>
-                                                <div class="flex items-center gap-2">
-                                                    {#if toolBlock.name}
-                                                        <span class="rounded-full bg-white/45 px-2 py-0.5 text-sm font-semibold text-foreground">{toolBlock.name}</span>
-                                                    {/if}
-                                                </div>
-                                            </summary>
-                                            <div class="px-3 pb-3">
-                                                {#if toolBlock.callId}
-                                                    <div class="text-xs tracking-[0.2px] text-muted-foreground">{t('detail.call_id')}: {toolBlock.callId}</div>
-                                                {/if}
-                                                {#if isRawTextBlock(toolBlock)}
-                                                    <pre class="message-content message-raw-content m-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere] rounded-sm bg-muted/72 p-2">{toolBlock.content}</pre>
-                                                {:else if MarkdownComponent}
-                                                    <MarkdownComponent content={toolBlock.content} class={cn('pt-2', isCompactMessageBlock(toolBlock) && 'text-base leading-[1.45]')} />
-                                                {:else}
-                                                    <pre class="message-content message-raw-content m-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere] rounded-sm bg-muted/72 p-2">{toolBlock.content}</pre>
-                                                {/if}
-                                                {#if isMessageTimestampVisible(toolBlock.seqStart) && toolBlock.timestamp}
-                                                    <div class="mt-2 flex justify-end"><span class="whitespace-nowrap text-2xs text-muted-foreground">{toolBlock.timestamp}</span></div>
-                                                {/if}
-                                            </div>
-                                        </details>
-                                    {/each}
-                                </div>
-                            </details>
-                                {#if isMessageTimestampVisible(block.seqStart) && block.timestamp}
-                                    <div class="mt-2 flex justify-end"><span class="whitespace-nowrap text-2xs text-muted-foreground">{block.timestamp}</span></div>
-                                {/if}
+                        {#if Array.isArray(block)}
+                            {#key messageTimestampKey(block[0].primary.seqStart)}
+                                <ToolCallGroup rows={block} {t} {MarkdownComponent} />
+                            {/key}
                         {:else if isCollapsibleBlock(block)}
                             <details
                                 class={cn(
@@ -3647,13 +3515,11 @@
                                     </div>
                                 </summary>
                                 <div class="px-3 pb-3">
-                                    {#if block.kind !== 'thinking' && block.callId}
+                                    {#if block.callId}
                                         <div class="text-xs tracking-[0.2px] text-muted-foreground">{t('detail.call_id')}: {block.callId}</div>
                                     {/if}
-                                    {#if isRawTextBlock(block)}
-                                        <pre class="message-content message-raw-content m-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere] rounded-sm bg-muted/72 p-2">{block.content}</pre>
-                                    {:else if MarkdownComponent}
-                                        <MarkdownComponent content={block.content} class={cn('pt-2', isCompactMessageBlock(block) && 'text-base leading-[1.45]')} />
+                                    {#if MarkdownComponent}
+                                        <MarkdownComponent content={block.content} class={cn('pt-2', getMessageBlockVariant(block) === 'tool-result' && 'text-base leading-[1.45]')} />
                                     {:else}
                                         <pre class="message-content message-raw-content m-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere] rounded-sm bg-muted/72 p-2">{block.content}</pre>
                                     {/if}
