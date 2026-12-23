@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - master
-    tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
     paths:
       - ".github/workflows/docker-release.yml"
       - ".dockerignore"
@@ -28,6 +26,11 @@ on:
         description: "Optional release version to backfill, for example 1.0.8 or v1.0.8"
         required: false
         type: string
+      push:
+        description: "Push images to GHCR (disable for build-only validation)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -71,7 +74,24 @@ jobs:
               build_ref="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/v$image_tag" --jq .sha)"
             fi
           elif [[ "$GITHUB_REF" == refs/heads/master ]]; then
-            image_tag="sha-${build_ref::7}"
+            release_version="$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'v*' | awk -v sha="$GITHUB_SHA" '
+              $2 ~ /\^\{\}$/ { target=$2; sub(/\^\{\}$/, "", target); peeled[target]=$1; next }
+              { raw[$2]=$1 }
+              END {
+                for (tag in raw) {
+                  commit=(tag in peeled) ? peeled[tag] : raw[tag]
+                  if (commit == sha) {
+                    sub("^refs/tags/v", "", tag)
+                    print tag
+                  }
+                }
+              }
+            ' | grep -E '^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$' | sort -V | tail -n 1)"
+            if [[ -n "$release_version" ]]; then
+              image_tag="$release_version"
+            else
+              image_tag="sha-${build_ref::7}"
+            fi
           else
             echo 'Select master or specify a release version.' >&2
             exit 1
@@ -126,7 +146,8 @@ jobs:
           context: .
           file: deploy/Dockerfile
           platforms: linux/${{ matrix.arch }}
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
+          push: ${{ github.event_name != 'workflow_dispatch' || inputs.push }}
+          outputs: ${{ (github.event_name != 'workflow_dispatch' || inputs.push) && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true', env.IMAGE) || 'type=cacheonly' }}
           build-args: |
             ACLIV_IMAGE_TAG=${{ needs.prepare.outputs.image_tag }}
             ACLIV_BUILD_REF=${{ needs.prepare.outputs.build_ref }}
@@ -140,6 +161,7 @@ jobs:
 
   publish:
     needs: [prepare, build]
+    if: github.event_name != 'workflow_dispatch' || inputs.push
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -162,6 +184,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_TAG: ${{ needs.prepare.outputs.image_tag }}
           BUILD_REF: ${{ needs.prepare.outputs.build_ref }}
+          DISPATCH_VERSION: ${{ inputs.version }}
           AMD64: ${{ needs.build.outputs.amd64 }}
           ARM64: ${{ needs.build.outputs.arm64 }}
         run: |
@@ -171,6 +194,9 @@ jobs:
             tags+=(-t "$IMAGE:latest")
           else
             tags+=(-t "$IMAGE:v$IMAGE_TAG")
+            if [[ -z "$DISPATCH_VERSION" ]]; then
+              tags+=(-t "$IMAGE:sha-${BUILD_REF::7}" -t "$IMAGE:latest")
+            fi
             # Check at publication time so backfills and late builds cannot roll stable back.
             newest="$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name' \
               | grep -E "$RELEASE_TAG_PATTERN" | sort -V | tail -n 1)"

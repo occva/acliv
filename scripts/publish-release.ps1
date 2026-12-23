@@ -109,16 +109,12 @@ Invoke-Step -Name 'ensure release tag is new' -Action {
   }
 }
 
-Invoke-Step -Name 'push commits' -Action {
-  git push origin HEAD
-}
-
-Invoke-Step -Name 'create release tag' -Action {
+Invoke-Step -Name 'create and push release tag' -Action {
   git tag $tag
-}
-
-Invoke-Step -Name 'push release tag' -Action {
-  git push origin $tag
+  if ($LASTEXITCODE -ne 0) {
+    throw "Failed to create release tag: $tag"
+  }
+  git push --atomic origin HEAD "refs/tags/$tag"
 }
 Write-Host "Release tag pushed: $tag" -ForegroundColor Green
 Write-Host "GitHub Actions will build and upload all desktop release assets." -ForegroundColor Green

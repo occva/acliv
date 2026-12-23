@@ -22,6 +22,16 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.npm \
     npm run build
 
+FROM ${RUST_IMAGE} AS manifest-normalizer
+WORKDIR /manifests
+COPY src-tauri/web/Cargo.toml src-tauri/web/Cargo.lock ./
+RUN set -eu; \
+    awk 'BEGIN { done=0 } !done && /^version = "/ { print "version = \"0.0.0\""; done=1; next } { print }' \
+      Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml; \
+    awk 'prev == "name = \"acliv-web\"" && /^version = "/ { print "version = \"0.0.0\""; prev=$0; next } { print } { prev=$0 }' \
+      Cargo.lock > Cargo.lock.tmp && mv Cargo.lock.tmp Cargo.lock; \
+    touch -t 200001010000 Cargo.toml Cargo.lock
+
 FROM ${RUST_IMAGE} AS backend-builder
 ARG CARGO_BUILD_JOBS
 WORKDIR /app
@@ -31,10 +41,15 @@ ENV CARGO_NET_RETRY=8 \
     CARGO_HTTP_TIMEOUT=600 \
     CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
 
-COPY src-tauri/web/Cargo.toml src-tauri/web/Cargo.lock ./src-tauri/web/
+COPY --from=manifest-normalizer /manifests/Cargo.toml /manifests/Cargo.lock ./src-tauri/web/
 RUN --mount=type=cache,id=acliv-cargo-registry,target=/root/.cargo/registry,sharing=locked \
-    --mount=type=cache,id=acliv-cargo-git,target=/root/.cargo/git,sharing=locked \
-    sh -ec 'mkdir -p src-tauri/web/src && printf "fn main() {}\n" > src-tauri/web/src/main.rs && cargo build --locked --release --manifest-path src-tauri/web/Cargo.toml && rm -f src-tauri/web/src/main.rs'
+    --mount=type=cache,id=acliv-cargo-git,target=/root/.cargo/git,sharing=locked <<'EOF'
+set -eu
+mkdir -p src-tauri/web/src
+printf "fn main() {}\n" > src-tauri/web/src/main.rs
+cargo build --locked --release --manifest-path src-tauri/web/Cargo.toml
+rm -f src-tauri/web/src/main.rs
+EOF
 
 COPY src-tauri/web ./src-tauri/web
 COPY src-tauri/src/paths.rs ./src-tauri/src/paths.rs

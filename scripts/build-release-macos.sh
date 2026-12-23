@@ -51,7 +51,8 @@ if [[ "$unsigned" -ne 1 && -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
   echo "Using local Tauri updater signing key: $key_path"
 fi
 
-rm -rf "$repo_root/dist" "$repo_root/src-tauri/target/release" "$release_dir"
+# Keep target/release incremental artifacts; only clear bundle outputs and the release folder.
+rm -rf "$repo_root/src-tauri/target/release/bundle" "$release_dir"
 mkdir -p "$release_dir"
 
 if [[ "$unsigned" -eq 1 ]]; then

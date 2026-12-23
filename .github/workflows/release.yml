@@ -73,7 +73,7 @@ jobs:
             echo "No master CI run found for $release_sha" >&2
             exit 1
           fi
-          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status --interval 15
+          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status --interval 5
 
   windows-release:
     runs-on: windows-latest
@@ -98,12 +98,25 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Compute Rust dependency cache key
+        id: rust-cache-key
+        shell: bash
+        run: |
+          if [[ -f scripts/rust-cache-key.mjs ]]; then
+            key="$(node scripts/rust-cache-key.mjs src-tauri/Cargo.toml src-tauri/Cargo.lock)"
+          else
+            key="${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}"
+          fi
+          echo "key=deps-${key:0:16}" >> "$GITHUB_OUTPUT"
+
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
           shared-key: release-windows
-          save-if: true
+          key: ${{ steps.rust-cache-key.outputs.key }}
+          add-rust-environment-hash-key: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Install NSIS
         shell: pwsh
@@ -164,9 +177,11 @@ jobs:
       matrix:
         include:
           - arch: x64
-            runner: macos-15-intel
+            runner: macos-latest
+            target: x86_64-apple-darwin
           - arch: arm64
             runner: macos-latest
+            target: aarch64-apple-darwin
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -185,13 +200,28 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Compute Rust dependency cache key
+        id: rust-cache-key
+        shell: bash
+        run: |
+          if [[ -f scripts/rust-cache-key.mjs ]]; then
+            key="$(node scripts/rust-cache-key.mjs src-tauri/Cargo.toml src-tauri/Cargo.lock)"
+          else
+            key="${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}"
+          fi
+          echo "key=deps-${key:0:16}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
           shared-key: release-macos-${{ matrix.arch }}
-          save-if: true
+          key: ${{ steps.rust-cache-key.outputs.key }}
+          add-rust-environment-hash-key: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Select Xcode for layered macOS icons
         uses: maxim-lobanov/setup-xcode@v1
@@ -211,7 +241,15 @@ jobs:
           ./scripts/assert-release-notes.sh "docs/releases/v${version}.md"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Restore prepared macOS icon
+        id: macos-icon-cache
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/icons/icon.icns
+          key: macos-icon-${{ hashFiles('public/icon.png', 'scripts/prepare-macos-icon.sh') }}
+
       - name: Prepare macOS icon
+        if: steps.macos-icon-cache.outputs.cache-hit != 'true'
         run: bash scripts/prepare-macos-icon.sh
 
       - name: Verify updater signing secrets
@@ -229,7 +267,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm run tauri build -- --bundles app,dmg
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles app,dmg
 
       - name: Collect macOS artifacts
         shell: bash
@@ -237,9 +275,10 @@ jobs:
           set -euo pipefail
           version="${{ steps.version.outputs.version }}"
           release_dir="release/v${version}"
+          bundle_root="src-tauri/target/${{ matrix.target }}/release/bundle"
           mkdir -p "$release_dir"
-          dmg_path="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' -type f -print -quit)"
-          tar_path="$(find src-tauri/target/release/bundle/macos -maxdepth 1 -name '*.tar.gz' -type f -print -quit)"
+          dmg_path="$(find "$bundle_root/dmg" -maxdepth 1 -name '*.dmg' -type f -print -quit)"
+          tar_path="$(find "$bundle_root/macos" -maxdepth 1 -name '*.tar.gz' -type f -print -quit)"
           if [[ -z "$dmg_path" || ! -f "$dmg_path" ]]; then
             echo "Missing macOS .dmg installer" >&2
             exit 1

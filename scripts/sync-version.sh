@@ -23,8 +23,11 @@ const version = process.env.VERSION;
 function update(path, transform) {
   const original = fs.readFileSync(path, 'utf8');
   const updated = transform(original);
-  if (updated === original && !original.includes(version)) {
-    throw new Error(`Failed to update version in ${path}`);
+  if (updated === original) {
+    if (!original.includes(version)) {
+      throw new Error(`Failed to update version in ${path}`);
+    }
+    return;
   }
   fs.writeFileSync(path, updated, 'utf8');
 }
