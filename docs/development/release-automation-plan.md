@@ -298,7 +298,7 @@ release body 来源：
 
 保持现有基础逻辑，但策略要在实现中明确：
 
-- 由 `master` 触发；`workflow_dispatch` 用于指定版本 backfill，`v*` tag push 不重复触发构建
+- 由 `master` 触发；`workflow_dispatch` 用于指定版本 backfill 或设置 `push=false` 做多架构构建验证（不推送镜像），`v*` tag push 不重复触发构建
 - 发布提交根据同一提交上的版本 tag，一次构建同时发布版本标签与 `latest`/`stable`
 - 镜像标签策略：
   - `ghcr.io/occva/acliv:vX.Y.Z`
