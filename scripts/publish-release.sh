@@ -34,9 +34,8 @@ if [[ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]]; then
   exit 1
 fi
 
-git push origin HEAD
 git tag "$tag"
-git push origin "$tag"
+git push --atomic origin HEAD "refs/tags/$tag"
 
 echo "Release tag pushed: $tag"
 echo "GitHub Actions will build and upload all desktop release assets."
