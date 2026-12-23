@@ -204,7 +204,7 @@
   }
 
   // ---- 适配函数 ----
-  const GEMINI_GROUP = 'Gemini Sessions';
+  const GEMINI_GROUP = 'Gemini CLI Sessions';
   const isWebMode = api.isWebMode();
   const isMacDesktop = !isWebMode
       && typeof document !== 'undefined'
@@ -214,11 +214,11 @@
     codex: 'Codex Sessions',
     openclaw: 'OpenClaw Sessions',
     opencode: 'OpenCode Sessions',
-    claude: 'Claude Sessions',
+    claude: 'Claude Code Sessions',
     pi: 'Pi Sessions',
-    omp: 'OMP Sessions',
-    dsh: 'DSH Sessions',
-    hermes: 'Hermes Sessions',
+    omp: 'omp Sessions',
+    dsh: 'DeepSeek Harness Sessions',
+    hermes: 'Hermes Agent Sessions',
   };
 
   function formatTimestamp(ms?: number): string {
@@ -2851,14 +2851,14 @@
 
   function providerDisplayName(providerId: string): string {
       return ({
-          claude: 'Claude CLI',
+          claude: 'Claude Code',
           codex: 'Codex',
           gemini: 'Gemini CLI',
           openclaw: 'OpenClaw',
           opencode: 'OpenCode',
           pi: 'Pi',
-          omp: 'OMP',
-          dsh: 'DSH',
+          omp: 'omp',
+          dsh: 'DeepSeek Harness',
           hermes: 'Hermes Agent',
       } as Record<string, string>)[providerId] ?? providerId;
   }

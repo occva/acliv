@@ -989,15 +989,15 @@ fn resolve_project(session: &SessionMeta, source_path: &str) -> ResolvedProject 
 
 fn provider_bucket(provider_id: &str) -> &'static str {
     match provider_id {
-        "claude" => "Claude Sessions",
+        "claude" => "Claude Code Sessions",
         "codex" => "Codex Sessions",
-        "gemini" => "Gemini Sessions",
+        "gemini" => "Gemini CLI Sessions",
         "openclaw" => "OpenClaw Sessions",
         "opencode" => "OpenCode Sessions",
         "pi" => "Pi Sessions",
-        "omp" => "OMP Sessions",
-        "dsh" => "DSH Sessions",
-        "hermes" => "Hermes Sessions",
+        "omp" => "omp Sessions",
+        "dsh" => "DeepSeek Harness Sessions",
+        "hermes" => "Hermes Agent Sessions",
         _ => "Unknown Sessions",
     }
 }

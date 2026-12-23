@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 const PROVIDERS: &[ProviderDefinition] = &[
     ProviderDefinition {
         id: "claude",
-        name: "Claude",
+        name: "Claude Code",
         env_var: "ACLIV_CLAUDE_DIR",
         hidden_dir_name: ".claude",
         data_subdir: "projects",
@@ -23,7 +23,7 @@ const PROVIDERS: &[ProviderDefinition] = &[
     },
     ProviderDefinition {
         id: "gemini",
-        name: "Gemini",
+        name: "Gemini CLI",
         env_var: "ACLIV_GEMINI_DIR",
         hidden_dir_name: ".gemini",
         data_subdir: "tmp",
@@ -55,7 +55,7 @@ const PROVIDERS: &[ProviderDefinition] = &[
     },
     ProviderDefinition {
         id: "omp",
-        name: "OMP",
+        name: "omp",
         env_var: "ACLIV_OMP_DIR",
         hidden_dir_name: ".omp",
         data_subdir: "agent/sessions",
@@ -63,7 +63,7 @@ const PROVIDERS: &[ProviderDefinition] = &[
     },
     ProviderDefinition {
         id: "dsh",
-        name: "DSH",
+        name: "DeepSeek Harness",
         env_var: "ACLIV_DSH_DIR",
         hidden_dir_name: ".dsh",
         data_subdir: "sessions",
