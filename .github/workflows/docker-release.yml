@@ -26,6 +26,11 @@ on:
         description: "Optional release version to backfill, for example 1.0.8 or v1.0.8"
         required: false
         type: string
+      push:
+        description: "Push images to GHCR (disable for build-only validation)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -141,7 +146,8 @@ jobs:
           context: .
           file: deploy/Dockerfile
           platforms: linux/${{ matrix.arch }}
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
+          push: ${{ github.event_name != 'workflow_dispatch' || inputs.push }}
+          outputs: ${{ (github.event_name != 'workflow_dispatch' || inputs.push) && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true', env.IMAGE) || 'type=cacheonly' }}
           build-args: |
             ACLIV_IMAGE_TAG=${{ needs.prepare.outputs.image_tag }}
             ACLIV_BUILD_REF=${{ needs.prepare.outputs.build_ref }}
@@ -155,6 +161,7 @@ jobs:
 
   publish:
     needs: [prepare, build]
+    if: github.event_name != 'workflow_dispatch' || inputs.push
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
