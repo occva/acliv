@@ -2489,7 +2489,7 @@
       isSearchModalOpen = true;
   }
 
-  function showSearchDialog(dialog: HTMLDialogElement) {
+  function showModalDialog(dialog: HTMLDialogElement) {
       dialog.showModal();
       return { destroy: () => dialog.close() };
   }
@@ -2777,7 +2777,7 @@
   }
 
   function handleGlobalKeydown(e: KeyboardEvent) {
-      if (document.querySelector('.mermaid-image-modal')) {
+      if (deleteTarget || document.querySelector('.mermaid-image-modal')) {
           return;
       }
 
@@ -3645,7 +3645,7 @@
   </button>
 
   {#if isSearchModalOpen}
-      <dialog use:showSearchDialog id="searchModal" class="chrome-scope search-palette mx-auto mt-[min(9dvh,72px)] w-[min(720px,calc(100vw-40px))] animate-modal overflow-hidden rounded-xl border border-border bg-background p-0 text-foreground shadow-lg backdrop:bg-black/35 light:backdrop:bg-black/20 max-sm:mt-4 max-sm:w-[calc(100vw-24px)]"
+      <dialog use:showModalDialog id="searchModal" class="chrome-scope search-palette mx-auto mt-[min(9dvh,72px)] w-[min(720px,calc(100vw-40px))] animate-modal overflow-hidden rounded-xl border border-border bg-background p-0 text-foreground shadow-lg backdrop:bg-black/35 light:backdrop:bg-black/20 max-sm:mt-4 max-sm:w-[calc(100vw-24px)]"
               aria-label={t('search.placeholder')} oncancel={closeSearch} onclick={handleModalBackdropClick}>
           <div class="flex max-h-[min(584px,80dvh)] flex-col max-sm:max-h-[calc(100dvh-36px)]">
               <div class="flex h-14 shrink-0 items-center gap-3 px-5 max-sm:px-4">
@@ -4043,9 +4043,9 @@
                                   <span class="min-w-0 flex-1 truncate">{indexProviderFilterLabel()}</span>
                                   <span class={cn('shrink-0 transition-transform duration-200', isIndexProviderDropdownOpen && 'rotate-180')}><ChevronDown size={13} /></span>
                               </button>
-                              <div class={cn('absolute top-[calc(100%+4px)] left-0 right-0 z-[140] max-h-[216px] flex-col overflow-y-auto rounded-lg border border-border bg-card p-1 shadow-md', isIndexProviderDropdownOpen ? 'flex' : 'hidden')}>
+                              <div class="absolute inset-x-0 top-[calc(100%+4px)] z-[140] max-h-[216px] overflow-y-auto overscroll-contain rounded-lg border border-border bg-card p-1 shadow-md" hidden={!isIndexProviderDropdownOpen}>
                                   <button
-                                      class={cn('flex h-8 w-full cursor-pointer items-center truncate rounded-[6px] border-none px-2.5 text-left text-[13px] transition-colors duration-150', indexLibraryProviderFilter === 'all' ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-foreground hover:bg-muted')}
+                                      class={cn('block h-8 w-full cursor-pointer truncate rounded-[6px] px-2.5 text-left text-[13px] transition-colors duration-150', indexLibraryProviderFilter === 'all' ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-foreground hover:bg-muted')}
                                       type="button"
                                       onclick={(event) => void chooseIndexProviderFilter('all', event)}
                                   >
@@ -4053,7 +4053,7 @@
                                   </button>
                                   {#each indexedProviderOptions() as source}
                                       <button
-                                          class={cn('flex h-8 w-full cursor-pointer items-center truncate rounded-[6px] border-none px-2.5 text-left text-[13px] transition-colors duration-150', indexLibraryProviderFilter === source ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-foreground hover:bg-muted')}
+                                          class={cn('block h-8 w-full cursor-pointer truncate rounded-[6px] px-2.5 text-left text-[13px] transition-colors duration-150', indexLibraryProviderFilter === source ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-foreground hover:bg-muted')}
                                           type="button"
                                           onclick={(event) => void chooseIndexProviderFilter(source, event)}
                                       >
@@ -4075,9 +4075,9 @@
                                   <span class="min-w-0 flex-1 truncate">{indexProjectFilterLabel()}</span>
                                   <span class={cn('shrink-0 transition-transform duration-200', isIndexProjectDropdownOpen && 'rotate-180')}><ChevronDown size={13} /></span>
                               </button>
-                              <div class={cn('absolute top-[calc(100%+4px)] left-0 right-0 z-[140] max-h-[216px] flex-col overflow-y-auto rounded-lg border border-border bg-card p-1 shadow-md', isIndexProjectDropdownOpen ? 'flex' : 'hidden')}>
+                              <div class="absolute inset-x-0 top-[calc(100%+4px)] z-[140] max-h-[216px] overflow-y-auto overscroll-contain rounded-lg border border-border bg-card p-1 shadow-md" hidden={!isIndexProjectDropdownOpen}>
                                   <button
-                                      class={cn('flex h-8 w-full cursor-pointer items-center truncate rounded-[6px] border-none px-2.5 text-left text-[13px] transition-colors duration-150', indexLibraryProjectFilter === 'all' ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-foreground hover:bg-muted')}
+                                      class={cn('block h-8 w-full cursor-pointer truncate rounded-[6px] px-2.5 text-left text-[13px] transition-colors duration-150', indexLibraryProjectFilter === 'all' ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-foreground hover:bg-muted')}
                                       type="button"
                                       onclick={(event) => void chooseIndexProjectFilter('all', event)}
                                   >
@@ -4085,7 +4085,7 @@
                                   </button>
                                   {#each indexProjectOptions as project}
                                       <button
-                                          class={cn('flex h-8 w-full cursor-pointer items-center truncate rounded-[6px] border-none px-2.5 text-left text-[13px] transition-colors duration-150', indexLibraryProjectFilter === project.project ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-foreground hover:bg-muted')}
+                                          class={cn('block h-8 w-full cursor-pointer truncate rounded-[6px] px-2.5 text-left text-[13px] transition-colors duration-150', indexLibraryProjectFilter === project.project ? 'bg-selection font-medium text-foreground' : 'bg-transparent text-foreground hover:bg-muted')}
                                           type="button"
                                           title={project.project}
                                           onclick={(event) => void chooseIndexProjectFilter(project.project, event)}
@@ -4157,38 +4157,49 @@
       </div>
   </div>
 
-  <div
-      class={cn('fixed inset-0 z-[2100] justify-center bg-overlay p-6 backdrop-blur-[6px]', deleteTarget ? 'flex items-center' : 'hidden')}
-      role="button"
-      tabindex="0"
-      onclick={(e) => e.target === e.currentTarget && closeDeleteDialog()}
-      onkeydown={(e) => e.key === 'Escape' && closeDeleteDialog()}
-  >
-      <div class="w-full max-w-[420px] animate-modal rounded-xl border border-border bg-card p-5 shadow-lg">
-          <div class="mb-4 flex size-10 items-center justify-center rounded-full bg-accent-red/14 text-accent-red"><Trash2 size={16} /></div>
-          <h3 class="mb-2 text-3xl">{t('detail.delete_confirm_title')}</h3>
-          <p class="mb-4 leading-[1.6] text-secondary-foreground">
-              {#if deleteTarget}
-                  {t('detail.delete_confirm_body', { title: sessionTitle(deleteTarget) })}
-              {/if}
-          </p>
-          {#if deleteTarget}
-              <div class="mb-5 flex flex-col gap-2 rounded-md border border-border bg-muted p-3 text-sm text-muted-foreground">
+  {#if deleteTarget}
+      {@const title = sessionTitle(deleteTarget)}
+      {@const provider = deleteTarget.providerId}
+      {@const workspace = sessionWorkspaceDir(deleteTarget)}
+      <dialog
+          use:showModalDialog
+          class="chrome-scope settings-scope m-auto max-h-[calc(100dvh-24px)] w-[min(420px,calc(100vw-24px))] animate-modal overflow-y-auto rounded-xl border border-border bg-background p-0 text-base text-foreground shadow-lg backdrop:bg-black/35 light:backdrop:bg-black/20"
+          aria-labelledby="delete-heading"
+          aria-describedby="delete-message delete-session"
+          oncancel={(event) => { event.preventDefault(); closeDeleteDialog(); }}
+          onclick={(event) => event.target === event.currentTarget && closeDeleteDialog()}
+      >
+          <div class="p-5">
+              <h3 id="delete-heading" class="text-[16px] font-semibold leading-6">{t('detail.delete_confirm_title')}</h3>
+              <p id="delete-message" class="mt-1.5 leading-5 text-secondary-foreground">{t('detail.delete_confirm_body')}</p>
+              <div id="delete-session" class="mt-4 rounded-sm border border-border bg-sidebar px-3 py-2.5">
+                  <div class="line-clamp-3 font-medium leading-5 [overflow-wrap:anywhere]" {title}>{title}</div>
+                  <div class="mt-1.5 flex items-center gap-1.5 text-sm text-secondary-foreground">
+                      <img class="size-3.5 shrink-0 object-contain" src={providerIconSrc(provider)} alt="" />
+                      <span class="shrink-0">{providerDisplayName(provider)}</span>
+                      {#if workspace}
+                          <span class="text-muted-foreground" aria-hidden="true">/</span>
+                          <span class="truncate" title={workspace}>{baseName(workspace) || workspace}</span>
+                      {/if}
+                  </div>
                   {#if showSessionIds}
-                      <span>{t('common.id')}: {deleteTarget.sessionId}</span>
+                      <p class="mt-1 select-all font-mono text-xs text-secondary-foreground [overflow-wrap:anywhere]">{t('common.id')}: {displaySessionId(deleteTarget)}</p>
                   {/if}
-                  <span>{t('common.provider')}: {deleteTarget.providerId}</span>
               </div>
-          {/if}
-          <div class="flex justify-end gap-2">
-              <button class="inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border border-border bg-muted px-3 text-base text-foreground transition-colors duration-150 hover:border-border-light hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60" onclick={closeDeleteDialog} type="button" disabled={isDeleting}>
-                  {t('actions.cancel')}
-              </button>
-              <button class="inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-sm border border-accent-red/30 bg-accent-red/12 px-3 text-base font-semibold leading-none text-accent-red transition-colors duration-150 enabled:hover:border-accent-red/44 enabled:hover:bg-accent-red/18 disabled:cursor-not-allowed disabled:opacity-60" onclick={confirmDeleteSession} type="button" disabled={isDeleting}>
-                  <Trash2 size={14} class="size-4" /> {isDeleting ? t('actions.deleting') : t('actions.delete_session')}
-              </button>
+              <div class="mt-5 flex flex-wrap justify-end gap-2">
+                  <button class="settings-action min-w-16 justify-center" onclick={closeDeleteDialog} type="button" disabled={isDeleting}>
+                      {t('actions.cancel')}
+                  </button>
+                  <button class="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] bg-accent-red px-3 text-sm font-medium text-background transition-[filter] enabled:hover:brightness-95 enabled:active:brightness-90 disabled:cursor-not-allowed disabled:opacity-60" onclick={confirmDeleteSession} type="button" disabled={isDeleting}>
+                      {#if isDeleting}
+                          <LoaderCircle size={14} class="animate-spin" />{t('actions.deleting')}
+                      {:else}
+                          <Trash2 size={14} />{t('actions.delete_session')}
+                      {/if}
+                  </button>
+              </div>
           </div>
-      </div>
-  </div>
+      </dialog>
+  {/if}
 </div>
 {/if}

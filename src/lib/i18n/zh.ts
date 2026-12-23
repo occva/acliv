@@ -178,7 +178,7 @@ const zh: Record<TranslationKey, string> = {
     'detail.hide_process': '只看最终回答',
     'detail.show_process': '显示思考和工具调用',
     'detail.delete_confirm_title': '删除会话？',
-    'detail.delete_confirm_body': '这会永久删除 {{title}} 及其 provider 侧会话文件。',
+    'detail.delete_confirm_body': '将永久删除原始会话文件，并从搜索索引中移除此会话。此操作无法撤销。',
 
     'toast.history_updated': '历史已更新',
     'toast.session_deleted': '会话已删除',

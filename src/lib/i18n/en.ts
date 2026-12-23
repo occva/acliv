@@ -176,7 +176,7 @@ export const en = {
     'detail.hide_process': 'Show final answers only',
     'detail.show_process': 'Show thinking and tool calls',
     'detail.delete_confirm_title': 'Delete session?',
-    'detail.delete_confirm_body': 'This will permanently remove {{title}} and its provider-side session files.',
+    'detail.delete_confirm_body': 'The original session files will be permanently deleted and the session removed from the search index. This cannot be undone.',
 
     'toast.history_updated': 'History Updated',
     'toast.session_deleted': 'Session deleted',
