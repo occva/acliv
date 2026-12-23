@@ -52,8 +52,14 @@ if (distReady && previous === digest) {
   process.exit(0);
 }
 
-const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-const result = spawnSync(npm, ["run", "build"], { stdio: "inherit" });
+const result =
+  process.platform === "win32"
+    ? spawnSync("npm run build", { stdio: "inherit", shell: true })
+    : spawnSync("npm", ["run", "build"], { stdio: "inherit" });
+if (result.error) {
+  console.error(result.error);
+  process.exit(1);
+}
 if (result.status !== 0) {
   process.exit(result.status ?? 1);
 }
