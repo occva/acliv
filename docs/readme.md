@@ -1,4 +1,4 @@
-# ACLIV 文档
+# acliv 文档
 
 本目录按文档用途分类。除工具约定文件（`AGENTS.md`、`CLAUDE.md`）和发布说明（`releases/`）外，目录名与文件名使用小写短横线命名。
 

@@ -1,28 +1,23 @@
-# ACLIV
+# acliv
 
-ACLIV 是一个 AI CLI 会话历史查看器，帮助你在一个界面中浏览、搜索和继续不同 AI 编程工具产生的本地会话。
+acliv 是一个 AI CLI 会话历史查看器，帮助你在一个界面中浏览、搜索和继续不同 AI 编程工具产生的本地会话。
 
 支持 Windows、macOS 桌面端，以及适合 Linux 服务器部署的 Web 模式。
 
 ## 功能
 
-- 统一浏览 Claude、Codex、Gemini、OpenClaw、OpenCode、Pi、OMP、DSH 和 Hermes Agent 会话
-- 按项目和 Provider 分类，按最近活跃时间排序
-- 全文搜索历史消息，并快速跳转到匹配位置
-- 展示 Markdown、代码块、Mermaid、thinking 和工具调用过程
-- 支持 fork、分支和子代理会话
-- 支持会话恢复命令、路径复制和安全删除
-- 支持暗色与亮色主题
+| 总结 | 功能 |
+| --- | --- |
+| 多 provider | 统一浏览 Claude Code、Codex、Gemini、OpenClaw、OpenCode、Pi、omp、DSH和 Hermes Agent 会话 |
+| 分类浏览 | 按项目和 Provider 分类，按最近活跃时间排序，支持 fork、分支和子代理会话 |
+| 全文搜索 | 搜索历史消息，支持相关度/最近排序、项目与时间范围筛选，以及命中片段跳转 |
+| 会话内容 | 展示 Markdown、代码块、Mermaid、thinking 和工具调用过程，可切换只看最终回答 |
+| 会话操作 | 支持复制恢复命令、在桌面终端继续会话、打开项目目录，以及安全删除会话 |
+| 自动索引 | 自动监听会话变更并增量更新搜索索引，支持手动同步或重建索引 |
 
 ## Screenshots
+![Main Overview](assets/screenshots/overview.png) 
 
-| Main Overview | Search Dialog |
-| :-----------: | :-----------: |
-| ![Main Overview](assets/screenshots/overview.png) | ![Search Dialog](assets/screenshots/search-dialog.png) |
-
-| Search Index Panel | Session Detail |
-| :----------------: | :------------: |
-| ![Search Index Panel](assets/screenshots/index-panel.png) | ![Session Detail](assets/screenshots/session-detail.png) |
 
 ## 下载
 
@@ -72,7 +67,7 @@ sudo grep '^ACLIV_WEB_PASSWORD=' /opt/acliv/deploy/.env
 .
 ├── assets/screenshots/       # README 截图
 ├── deploy/                   # Docker 与 Linux 部署
-├── docs/                     # 设计文档与发布说明
+├── docs/                     # 分类文档与发布说明
 ├── public/                   # 图标与全局样式
 ├── scripts/                  # 检查、构建与发布脚本
 ├── src/                      # Svelte 前端
@@ -81,8 +76,10 @@ sudo grep '^ACLIV_WEB_PASSWORD=' /opt/acliv/deploy/.env
 │   │   ├── session_manager/  # Provider 会话解析
 │   │   └── search_index/     # 搜索索引
 │   └── web/                  # 独立 Web 服务
-└── .github/workflows/        # CI 与发布工作流
-```
+ └── .github/workflows/        # CI 与发布工作流
+ ```
+
+文档分类和索引见 [docs/readme.md](docs/readme.md)。
 
 ## License
 
