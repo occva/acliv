@@ -117,7 +117,8 @@ macOS 使用原生 Bash 入口，不要求安装 PowerShell：
   - 上传 GitHub Release 资产和 `latest.json`
 - `docker-release.yml`
   - `master` 负责构建并推送 GHCR 镜像
-  - `v*` tag 只复用同提交的 master 镜像，增加版本元数据层并发布版本标签
+  - 发布提交根据同一提交上的 `v*` tag 一次性发布版本标签及 `latest`/`stable`，不再因 tag push 重复构建
+  - `workflow_dispatch` 指定版本时执行旧版本镜像 backfill
 
 ## 4. 脚本接口定义
 
@@ -297,10 +298,12 @@ release body 来源：
 
 保持现有基础逻辑，但策略要在实现中明确：
 
-- 继续由 `master` 和 `v*` tag 触发
+- 由 `master` 触发；`workflow_dispatch` 用于指定版本 backfill，`v*` tag push 不重复触发构建
+- 发布提交根据同一提交上的版本 tag，一次构建同时发布版本标签与 `latest`/`stable`
 - 镜像标签策略：
   - `ghcr.io/occva/acliv:vX.Y.Z`
   - `ghcr.io/occva/acliv:latest`
+  - 当前最新正式版另打 `ghcr.io/occva/acliv:stable`
 - 容器运行必须保留：
   - `ACLIV_HOME=/app/data`
   - 保证 `search.db` 可持久化

@@ -1,5 +1,14 @@
 .git
 .gitignore
+.github
+.githooks
+.DS_Store
+AGENTS*.md
+README.md
+readme.md
+assets
+docs
+scripts
 deploy/.env
 deploy/.install.*
 deploy/app_data

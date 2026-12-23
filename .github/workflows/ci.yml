@@ -1,10 +1,21 @@
 name: CI
 
+# Docs-only changes are skipped. If branch protection later requires the
+# "CI Gate" check, remove these paths-ignore blocks or add an always-on
+# lightweight workflow with that same required check name.
 on:
   push:
     branches:
       - master
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'assets/**'
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'assets/**'
 
 permissions:
   contents: read
@@ -45,7 +56,6 @@ jobs:
               - 'vite.config.ts'
               - 'public/**'
               - 'src/**'
-              - '.github/workflows/ci.yml'
               - 'scripts/**'
             desktop:
               - 'src-tauri/Cargo.toml'
@@ -55,7 +65,6 @@ jobs:
               - 'src-tauri/capabilities/**'
               - 'src-tauri/gen/**'
               - 'src-tauri/src/**'
-              - '.github/workflows/ci.yml'
               - 'scripts/**'
             web:
               - 'scripts/**'
@@ -63,7 +72,6 @@ jobs:
               - 'src-tauri/src/paths.rs'
               - 'src-tauri/src/session_manager/**'
               - 'src-tauri/src/search_index/**'
-              - '.github/workflows/ci.yml'
 
   workflow-lint:
     name: Workflow lint
@@ -131,11 +139,18 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Compute Rust dependency cache key
+        id: rust-cache-key
+        shell: bash
+        run: echo "key=$(node scripts/rust-cache-key.mjs src-tauri/Cargo.toml src-tauri/Cargo.lock)" >> "$GITHUB_OUTPUT"
+
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
           shared-key: ci-desktop
+          key: deps-${{ steps.rust-cache-key.outputs.key }}
+          add-rust-environment-hash-key: false
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
 
       - name: Check desktop
@@ -157,11 +172,18 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Compute Rust dependency cache key
+        id: rust-cache-key
+        shell: bash
+        run: echo "key=$(node scripts/rust-cache-key.mjs src-tauri/web/Cargo.toml src-tauri/web/Cargo.lock)" >> "$GITHUB_OUTPUT"
+
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri/web -> target
           shared-key: ci-web
+          key: deps-${{ steps.rust-cache-key.outputs.key }}
+          add-rust-environment-hash-key: false
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
 
       - name: Check web server

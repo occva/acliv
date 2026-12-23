@@ -33,8 +33,20 @@ ENV CARGO_NET_RETRY=8 \
 
 COPY src-tauri/web/Cargo.toml src-tauri/web/Cargo.lock ./src-tauri/web/
 RUN --mount=type=cache,id=acliv-cargo-registry,target=/root/.cargo/registry,sharing=locked \
-    --mount=type=cache,id=acliv-cargo-git,target=/root/.cargo/git,sharing=locked \
-    sh -ec 'mkdir -p src-tauri/web/src && printf "fn main() {}\n" > src-tauri/web/src/main.rs && cargo build --locked --release --manifest-path src-tauri/web/Cargo.toml && rm -f src-tauri/web/src/main.rs'
+    --mount=type=cache,id=acliv-cargo-git,target=/root/.cargo/git,sharing=locked <<'EOF'
+set -eu
+mkdir -p src-tauri/web/src
+printf "fn main() {}\n" > src-tauri/web/src/main.rs
+# Keep the dependency layer warm across release version bumps.
+awk 'BEGIN { done=0 } !done && /^version = "/ { print "version = \"0.0.0\""; done=1; next } { print }' \
+  src-tauri/web/Cargo.toml > src-tauri/web/Cargo.toml.tmp
+mv src-tauri/web/Cargo.toml.tmp src-tauri/web/Cargo.toml
+awk 'prev == "name = \"acliv-web\"" && /^version = "/ { print "version = \"0.0.0\""; prev=$0; next } { print } { prev=$0 }' \
+  src-tauri/web/Cargo.lock > src-tauri/web/Cargo.lock.tmp
+mv src-tauri/web/Cargo.lock.tmp src-tauri/web/Cargo.lock
+cargo build --locked --release --manifest-path src-tauri/web/Cargo.toml
+rm -f src-tauri/web/src/main.rs
+EOF
 
 COPY src-tauri/web ./src-tauri/web
 COPY src-tauri/src/paths.rs ./src-tauri/src/paths.rs
