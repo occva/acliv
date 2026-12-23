@@ -10,6 +10,13 @@
 | --- | --- | --- |
 | Claude Code | [官方说明](https://code.claude.com/docs/en/data-usage#data-retention)中，本地会话默认保留 30 天，可通过 `cleanupPeriodDays` 调整。ACLIV 从配置的 `projects` 目录读取会话及子代理记录。 | 扫描时原文件可能已消失。不能用 Claude 的保留天数推算某个文件是否还在。 |
 | Codex | [普通和归档会话](https://developers.openai.com/codex/app/troubleshooting)分别存放在 `sessions` 和 `archived_sessions`。[归档](https://developers.openai.com/codex/app-server)可以移动文件。[输入历史的容量限制](https://github.com/openai/codex/blob/main/codex-rs/message-history/src/lib.rs)作用于 `history.jsonl`。 | 原路径消失可能只是归档。未查到适用于全部本地对话文件的统一到期天数，不能把输入历史的裁剪当成对话删除。 |
+| Gemini CLI | [会话管理](https://geminicli.com/docs/cli/session-management)默认自动清理 30 天前的会话，并删除关联的实现计划、任务跟踪器、工具输出和活动日志；会话文件位于项目临时目录的 `chats/` 下，检查点、日志等还包含项目共享目录。 | 原件可能在扫描前已被自动清理；仅看到 chat 文件不能推断关联数据和共享目录的归属。 |
+| Pi | [会话存储](https://docs.pi.dev/latest/sessions)默认在 `~/.pi/agent/sessions/` 按工作目录分组，一个会话一个 JSONL；支持自定义会话目录，`/export`、`/share` 产物位于会话存储之外。 | 未查到统一自动过期期限；导出、分享产物不属于可清理原件。 |
+| OMP | [会话管理](https://omp.sh/docs/sessions)默认读取 `~/.omp/agent/sessions/`，命名 profile 和自定义目录不在默认扫描范围。删除会同时移除会话产物；`omp gc` 默认应用阶段会归档超过 30 天未活动的会话，共享图片等 blob 由 `--blobs` 清理。 | 原件可能仍在归档、共享 blob 或未扫描的 profile 中；只删除 JSONL 不等同于来源删除。 |
+| DSH | ACLIV 读取 `~/.dsh/sessions/<project>/<session>/session[.vN].jsonl[.zstd]`。会话目录还包含 `session.lock`、历史代数和会话产物。 | 未查到统一自动过期期限；存在多代日志和附属内容，不能只按单个日志判断边界。 |
+| OpenCode | 现代版本在 SQLite `opencode.db` / `opencode-next.db` 保存会话和消息，旧版文件存储位于 `storage/`；两者可能并存。[快照](https://opencode.ai/docs/snapshots/)存在独立内部 Git 对象库。[删除命令](https://opencode.ai/docs/cli/commands)会连同子会话一起删除，提交回滚不会删除持久历史或快照。 | 只删一个会话文件不能覆盖数据库行、子会话、工具输出或快照；存在父子会话依赖。 |
+| OpenClaw | [当前版本](https://docs.openclaw.ai/reference/session-management-compaction/store)用 `agents/<agent>/agent/openclaw-agent.sqlite` 保存会话和转录；旧版 `sessions/*.jsonl` 与 `sessions.json` 仅用于迁移。[删除会话](https://docs.openclaw.ai/reference/session-management-compaction/maintenance)会写 `.deleted.<timestamp>.zst` 归档，已冷存在 `cold/` 的转录无自动清理。 | 删除本地一份文件不代表来源侧已抹除；归档、冷存和迁移索引可能仍在。 |
+| Hermes | [会话存储](https://hermesagent.com/docs/developer-guide/session-storage)以 `state.db` 保存会话、消息、全文索引、网关及 worker 状态，使用 WAL；Gateway 是唯一写者，命名 agent 各有独立 `state.db`。 | 会话与其他状态共享数据库，不能将单条记录当作独立文件处理。 |
 | ACLIV | `search-index/search.db` 存有会话、消息正文和全文索引。增量同步会移除未再次扫到且来源未报失败的记录，重建会清空旧索引再导入。部分目录读取异常只记日志。 | 同步前可能还有数据库副本，同步后也可能两边都没有。当前数据库不能保证永久保存安装以来的每段对话，也不能完整还原 CLI 原文件。 |
 
 例如，一段 14 个月前的 Claude 对话已经被 CLI 清掉，ACLIV 仍能搜到正文。用户应能直接删除这份数据库记录。另一段两年前创建、昨天刚继续的 Codex 对话，即使已归档也应保留。**预览前不能先刷新或重建索引**，否则第一段对话可能在用户确认前就消失。
@@ -89,18 +96,18 @@
 
 | 来源 | 允许处理的本地内容 | 保护范围 |
 | --- | --- | --- |
-| Claude Code | 已验证的会话 `.jsonl` 及同名目录中确属该会话的附件、子代理记录 | 逐项列出并核实归属，不能靠目录同名递归删除。保留共享 `history.jsonl`、`sessions-index.json`、项目记忆和配置。 |
-| Codex | `sessions`、`archived_sessions` 下已验证的 `.jsonl` 和 `.jsonl.zst`，包括同一会话的压缩副本 | 归档与普通会话按同一规则检查。保留共享 `history.jsonl`、`session_index.jsonl`、`state_5.sqlite` 及其辅助文件。 |
-| Gemini、Pi、OMP | 经各来源解析器核实的会话文件 | 仅操作已预览的独占文件。 |
-| DSH、文件型 OpenCode、文件型 OpenClaw | 已核实的专属日志、消息、分片和关联资源 | 目录须完整盘点。若需维护共享索引，只能通过来源适配器更新对应条目；无法保证不影响其他会话时禁用本地删除。 |
-| Hermes、SQLite 型 OpenCode / OpenClaw | 只允许处理 ACLIV 内的副本 | 不改来源数据库，不把指向库内单条会话的虚拟路径当作独占文件。 |
+| Claude Code | 已验证的会话 `.jsonl`，以及同名 `<session-uuid>/` 目录中经逐项核实的 `subagents/`、`tool-results/` 等会话归属文件 | 逐项列出并核实归属，不能靠目录同名递归删除；出现未知文件或链接时禁用文件删除。保留共享 `history.jsonl`、`sessions-index.json`、项目级 `memory/` 和配置。 |
+| Codex | `sessions`、`archived_sessions` 下已验证的 `.jsonl` 和 `.jsonl.zst`，包括同一会话的压缩副本；普通和归档目录同时存在副本时须一起列出和处理 | 归档与普通会话按同一规则检查。保留共享 `history.jsonl`、`session_index.jsonl`、`state_5.sqlite` 及 `-wal`、`-shm` 等辅助文件。 |
+| Gemini、Pi、OMP | **Gemini**：已验证的 `chats/session-*.json[.jsonl]`，以及项目临时目录中确认属于该会话的 `plans`、任务跟踪器、工具输出和活动日志。**Pi**：已验证的会话 `.jsonl`，分支树在文件内。**OMP**：已验证的会话 `.jsonl` 及同名边车目录中确属该会话的附件、日志、子代理和工具产物；边车内的 trace `.jsonl` 不是会话。 | **Gemini**：保留仍被其他会话引用或无法确认归属的 `checkpoints/`、`logs/`、`memory/`、`skills/`、`shell_history`、配置及附属项。**Pi**：保留导出、分享文件、配置和模型。**OMP**：保留 `agent/blobs/` 全局共享 blob、`agent/archive/`、未扫描的 profile 与配置；目录含未知文件或归属不明时禁用文件删除。 |
+| DSH、文件型 OpenCode、文件型 OpenClaw | **DSH**：完整盘点后的整个已核验会话目录，包含各代日志、`session.lock` 和会话产物。**OpenCode**：旧版 `storage/session/`、`message/<sessionID>/`、对应 `part/<messageID>/`、`session_diff/<sessionID>.json` 中经核验的条目；父子依赖须成组。**OpenClaw**：经核验的旧版 `sessions/*.jsonl`（排除 `.deleted.`、`.reset.`、`.checkpoint.`）；`sessions.json` 仅在确认旧版语义、通过适配器更新且与 Gateway 互斥时更新，否则保留。 | **DSH**：保留 `<project>/` 目录；出现未知文件、链接或布局不符时禁用文件删除。**OpenCode**：保留 `opencode*.db`、快照内部 Git 对象库、`tool-output/` 及无法归属的文件；无法证明归属时禁用本地删除。**OpenClaw**：保留 SQLite 数据库、`cold/`、`.deleted.`、`.reset.`、`.checkpoint.` 归档和共享 `sessions.json` 中无关条目；无法协调时禁用本地删除。 |
+| Hermes、SQLite 型 OpenCode / OpenClaw | 只允许处理 ACLIV 内的副本 | **Hermes**：不改 `state.db`、profile 数据库及 `-wal`、`-shm`、`-journal`。**OpenCode**：不改 `opencode.db` / `opencode-next.db` 及辅助文件。**OpenClaw**：不改 `agent/openclaw-agent.sqlite` 及辅助文件。不把指向库内单条会话的虚拟路径当作独占文件。 |
 
-不清理云端历史、项目源码、用户导出、备份或其他工具的共享历史。删除本地会话文件后，原工具的共享历史或索引仍可能留有输入和标题，界面不得承诺彻底抹除。
+不清理云端历史、项目源码、用户导出、备份、其他工具的共享历史、全局共享 blob、来源生成的历史归档和冷存。删除本地会话文件后，原工具的共享历史、索引、归档或冷存仍可能留有输入和标题，界面不得承诺彻底抹除。
 
 ## 6. 一致性与失败处理
 
 - **执行前复核**：后端将本次预览与扫描条件、删除位置和明确勾选的对话 ID 绑定。拒绝空选择、失效预览及清单外的 ID。全选也须固定具体对话，不能在执行时重新按筛选条件批量删除。逐组复查来源、真实路径、会话 ID、文件身份、大小、修改时间、活动时间及依赖。拒绝越界路径、符号链接替换、发生变化或正在写入的会话。新增候选留给下次扫描。
-- **协调写入**：清理与同步、监听刷新、重建及单条删除互斥。多个实例共用同一库时也须协调。执行结束后合并处理期间积累的文件变动，不能把刚清掉的数据写回。
+- **协调写入**：清理与同步、监听刷新、重建及单条删除互斥。多个实例共用同一库时也须协调。来源工具或 Gateway 可能同时改写共享数据库或索引时，不能把内置清理当作来源侧删除；需要更新来源共享索引的操作必须与来源工具互斥，否则只清理 ACLIV。执行结束后合并处理期间积累的文件变动，不能把刚清掉的数据写回。
 - **分组提交**：仅删库时，记录排除信息和删除内容须原子提交。同时删文件时，先持久化最小操作进度，再逐个处理确认过的文件。文件删除部分失败则保留整组库内记录，明确列出已删除和未删除的文件，不声称可以回滚文件系统。
 - **中断恢复**：文件已删但数据库提交失败时显示「原文件已删除，数据库待清理」。重启后按已确认清单核对进度，允许重试剩余步骤，不重复删除、不触碰同路径新文件。恢复前禁止普通同步覆盖待处理状态。失败不影响无关对话。
 - **数据库范围**：在事务中删除对应 `sessions`、关联 `messages`、全文索引 `messages_fts` 和失去全部会话的项目，移除能唯一归属该会话的 `sync_log` 条目。保留来源配置和其他项目。完成后刷新列表、搜索、统计和当前详情，丢弃旧缓存及迟到的异步结果。结果日志不复制正文。
@@ -130,6 +137,14 @@
 | 第二个文件删除失败，或全部文件已删但数据库写入失败 | 分别报告部分删除和数据库待清理。重启后可安全重试，不删新文件，不丢其他会话。 |
 | 清理了当前打开的对话，随后再次执行相同扫描 | 详情、列表、搜索及统计一致，迟到响应不恢复旧内容。已完成的操作不重复计数，保留的原件仅在本地清理范围可选。 |
 | 数据库行数下降但 `search.db` 大小不变 | 显示实际删除条数和文件大小变化，不宣称已释放等量磁盘空间。 |
+| Gemini 会话有共享检查点或日志，且会话专属 plans、任务跟踪器能确认归属 | 只删除会话文件及归属明确且已验证的会话专属数据；共享目录和无法归属项保留并列出原因。 |
+| OMP 会话有同名边车目录、trace `.jsonl`、共享 blob 和压缩归档 | 预览只列出真实会话文件及确认归属的边车文件，不把 trace 文件识别为会话。确认后删除会话和独占边车；共享 blob、归档和未扫描 profile 不变并提示。 |
+| OMP 边车目录内有未知文件或链接 | 整组文件删除禁用，可在不删原件的情况下仅清理 ACLIV；未知内容、共享 blob、归档和其他会话均保留。 |
+| Claude 删除含 `subagents/`、`tool-results/` 的会话，同项目有 `memory/` 和 `sessions-index.json` | 仅删除已核验的会话文件和归属明确的边车文件；项目记忆、会话索引和共享 `history.jsonl` 字节不变。 |
+| DSH 会话目录有多个日志代数和 `session.lock`，或含未知文件 | 目录完整盘点通过时整目录删除；有未知文件、链接或布局不符时跳过整组，项目目录不变。 |
+| 文件型 OpenCode 同时有 `tool-output/`、内部快照库和子会话 | 只删除核验过的旧版 storage 条目；子会话未全选则拒绝整组；数据库、快照、工具输出及归属不明项保留并明确提示。SQLite 中的会话只能清理 ACLIV。 |
+| 文件型 OpenClaw 同期有 `.deleted` 归档、`cold/` 或来源 SQLite | 只删经核验的旧版 transcript，不改变数据库、归档和冷存；`sessions.json` 版本无法确认或未取得互斥时保留；界面说明来源归档可能留存。 |
+| Pi 会话只有单个 JSONL，且存在 `/export` 生成文件 | 只删除该会话 JSONL；导出文件、配置和其他会话不变。 |
 
 ## 8. 评审重点
 
@@ -139,4 +154,5 @@
 ## 核对现状的项目入口
 
 - [路径和数据库位置](../src-tauri/src/paths.rs) · [来源扫描、去重与删除边界](../src-tauri/src/session_manager/mod.rs) · [Claude](../src-tauri/src/session_manager/providers/claude.rs) · [Codex](../src-tauri/src/session_manager/providers/codex.rs)
+- [Gemini](../src-tauri/src/session_manager/providers/gemini.rs) · [Pi/OMP](../src-tauri/src/session_manager/providers/pi.rs) · [DSH](../src-tauri/src/session_manager/providers/dsh.rs) · [OpenCode](../src-tauri/src/session_manager/providers/opencode.rs) · [OpenClaw](../src-tauri/src/session_manager/providers/openclaw.rs) · [Hermes](../src-tauri/src/session_manager/providers/hermes.rs) · [Docker 只读挂载](../deploy/install.sh)
 - [增量同步与重建](../src-tauri/src/search_index/indexer.rs) · [表结构和全文索引](../src-tauri/src/search_index/schema.rs) · [同步与删除的现有测试](../src-tauri/src/search_index/mod.rs) · [列表和详情读取路径](../src/App.svelte)
