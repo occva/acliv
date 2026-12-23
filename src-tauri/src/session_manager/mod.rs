@@ -1,7 +1,7 @@
 pub mod providers;
 
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use providers::{claude, codex, dsh, gemini, hermes, openclaw, opencode, pi};
@@ -43,6 +43,10 @@ pub struct SessionMeta {
     pub source_size: Option<i64>,
     #[serde(skip)]
     pub source_rank: u8,
+    #[serde(skip)]
+    pub scan_stats: bool,
+    #[serde(skip)]
+    pub source_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,6 +131,19 @@ impl SessionMessage {
     }
 }
 
+#[derive(Debug)]
+pub struct SessionStats {
+    pub tokens_used: Option<i64>,
+    pub unknown_records: u32,
+    pub model: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct SessionContent {
+    pub messages: Vec<SessionMessage>,
+    pub stats: Option<SessionStats>,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -148,56 +165,75 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     scan_sessions_with_status().sessions
 }
 
-pub(crate) fn scan_sessions_with_status() -> SessionScan {
-    let joined = std::thread::scope(|s| {
-        let h1 = s.spawn(|| Ok::<_, String>(codex::scan_sessions()));
-        let h2 = s.spawn(|| Ok::<_, String>(claude::scan_sessions()));
-        let h3 = s.spawn(opencode::scan_sessions);
-        let h4 = s.spawn(openclaw::scan_sessions);
-        let h5 = s.spawn(|| Ok::<_, String>(gemini::scan_sessions()));
-        let h6 = s.spawn(|| Ok::<_, String>(pi::scan_sessions()));
-        let h7 = s.spawn(|| Ok::<_, String>(pi::scan_omp_sessions()));
-        let h8 = s.spawn(|| Ok::<_, String>(dsh::scan_sessions()));
-        let h9 = s.spawn(hermes::scan_sessions);
-        (
-            h1.join(),
-            h2.join(),
-            h3.join(),
-            h4.join(),
-            h5.join(),
-            h6.join(),
-            h7.join(),
-            h8.join(),
-            h9.join(),
-        )
-    });
+pub(crate) type DeferredPaths = HashMap<String, HashSet<PathBuf>>;
 
+fn scan_provider_sessions(
+    provider: &str,
+    deferred: &HashSet<PathBuf>,
+) -> Result<(Vec<SessionMeta>, bool), String> {
+    let result = match provider {
+        "codex" => Ok(codex::scan_sessions(deferred)),
+        "claude" => Ok(claude::scan_sessions()),
+        "opencode" => opencode::scan_sessions(),
+        "openclaw" => openclaw::scan_sessions(),
+        "gemini" => return Ok(gemini::scan_sessions(deferred)),
+        "pi" => Ok(pi::scan_sessions()),
+        "omp" => Ok(pi::scan_omp_sessions()),
+        "dsh" => Ok(dsh::scan_sessions(deferred)),
+        "hermes" => return hermes::scan_sessions_partial(),
+        other => Err(format!("Unsupported provider: {other}")),
+    };
+    result.map(|sessions| (sessions, false))
+}
+
+pub(crate) fn scan_sessions_with_status() -> SessionScan {
+    scan_sessions_with_scope(None, &DeferredPaths::new())
+}
+
+pub(crate) fn scan_sessions_with_scope(
+    providers: Option<&HashSet<String>>,
+    deferred: &DeferredPaths,
+) -> SessionScan {
+    let empty = HashSet::new();
+    let scan = |id: &str| scan_provider_sessions(id, deferred.get(id).unwrap_or(&empty));
     let mut failed_providers = Vec::new();
     let mut groups = Vec::new();
-    for (provider, result) in [
-        ("codex", joined.0),
-        ("claude", joined.1),
-        ("opencode", joined.2),
-        ("openclaw", joined.3),
-        ("gemini", joined.4),
-        ("pi", joined.5),
-        ("omp", joined.6),
-        ("dsh", joined.7),
-        ("hermes", joined.8),
-    ] {
-        match result {
-            Ok(Ok(sessions)) => groups.push(sessions),
-            Ok(Err(error)) => {
-                eprintln!("[WARN] provider={provider} scan failed: {error}");
-                failed_providers.push(provider.to_string());
-            }
-            Err(_) => {
-                eprintln!("[WARN] provider={provider} scan panicked");
-                failed_providers.push(provider.to_string());
+    let mut collect = |id: &str, result| match result {
+        Ok((sessions, partial_failure)) => {
+            groups.push(sessions);
+            if partial_failure {
+                failed_providers.push(id.to_string());
             }
         }
+        Err(error) => {
+            eprintln!("[WARN] provider={id} scan failed: {error}");
+            failed_providers.push(id.to_string());
+        }
+    };
+    if let Some(providers) = providers {
+        for id in crate::paths::provider_ids().filter(|id| providers.contains(*id)) {
+            collect(id, scan(id));
+        }
+    } else {
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = crate::paths::provider_ids()
+                .map(|id| (id, scope.spawn(move || scan(id))))
+                .collect();
+            for (id, job) in jobs {
+                collect(
+                    id,
+                    job.join().unwrap_or_else(|_| Err("scan panicked".into())),
+                );
+            }
+        });
     }
+    merge_scanned_sessions(groups, failed_providers)
+}
 
+fn merge_scanned_sessions(
+    groups: Vec<Vec<SessionMeta>>,
+    failed_providers: Vec<String>,
+) -> SessionScan {
     let mut by_native_id = HashMap::<(String, String), SessionMeta>::new();
     for mut session in groups.into_iter().flatten() {
         hydrate_source_fingerprint(&mut session);
@@ -259,6 +295,28 @@ fn should_replace_copy(current: &SessionMeta, candidate: &SessionMeta) -> bool {
         current.source_mtime.unwrap_or(0),
         current.source_size.unwrap_or(0),
     )
+}
+
+pub fn load_session_content(
+    provider_id: &str,
+    source_path: &str,
+) -> Result<SessionContent, String> {
+    let path = Path::new(source_path);
+    if matches!(provider_id, "pi" | "omp") {
+        let (messages, stats) = pi::load_messages_with_stats(path)?;
+        return Ok(SessionContent {
+            messages,
+            stats: Some(SessionStats {
+                tokens_used: stats.tokens_used,
+                unknown_records: stats.unknown_records,
+                model: stats.model,
+            }),
+        });
+    }
+    Ok(SessionContent {
+        messages: load_messages(provider_id, source_path)?,
+        stats: None,
+    })
 }
 
 pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<SessionMessage>, String> {

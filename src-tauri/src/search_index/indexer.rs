@@ -5,14 +5,26 @@ use std::time::UNIX_EPOCH;
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
-use crate::session_manager::{self, SessionMeta};
+use crate::session_manager::{self, DeferredPaths, SessionMeta};
 
+use super::manifest;
 use super::status;
 use super::tokenizer;
-use super::types::{RebuildSearchIndexResult, RefreshSearchIndexResult, SearchIndexChangeStatus};
+use super::types::{
+    IndexedSourceRef, RebuildSearchIndexResult, RefreshSearchIndexResult, SearchIndexChangeStatus,
+};
 use super::{SyncProgress, SyncProgressPhase};
 
 pub fn rebuild_index(connection: &mut Connection) -> Result<RebuildSearchIndexResult, String> {
+    let (manifest_snapshot, manifest_failures) = collect_manifest_snapshot(connection, None)?;
+    if !manifest_failures.is_empty() {
+        let mut failed: Vec<String> = manifest_failures.into_iter().collect();
+        failed.sort();
+        return Err(format!(
+            "Cannot rebuild search index because provider manifests could not be read: {}",
+            failed.join(", ")
+        ));
+    }
     let scan = session_manager::scan_sessions_with_status();
     if !scan.failed_providers.is_empty() {
         return Err(format!(
@@ -47,6 +59,7 @@ pub fn rebuild_index(connection: &mut Connection) -> Result<RebuildSearchIndexRe
         }
     }
 
+    write_source_manifests(&transaction, &manifest_snapshot)?;
     cleanup_empty_projects(&transaction)?;
     transaction
         .commit()
@@ -64,26 +77,54 @@ pub fn rebuild_index(connection: &mut Connection) -> Result<RebuildSearchIndexRe
 }
 
 pub fn refresh_index(connection: &mut Connection) -> Result<RefreshSearchIndexResult, String> {
-    refresh_index_inner(connection, Option::<fn(SyncProgress)>::None)
+    refresh_index_scoped(connection, None)
+}
+
+pub(crate) fn refresh_index_scoped(
+    connection: &mut Connection,
+    providers: Option<&HashSet<String>>,
+) -> Result<RefreshSearchIndexResult, String> {
+    refresh_index_inner(
+        connection,
+        providers,
+        &DeferredPaths::new(),
+        Option::<fn(SyncProgress)>::None,
+    )
 }
 
 pub fn has_index_changes(connection: &Connection) -> Result<SearchIndexChangeStatus, String> {
-    let indexed_provider_mtimes = indexed_provider_mtimes(connection)?;
-    let latest_provider_mtimes = latest_provider_source_mtimes()?;
-    let indexed_source_mtime = indexed_provider_mtimes.values().copied().max();
-    let latest_source_mtime = latest_provider_mtimes.values().copied().max();
-    let changed = indexed_source_missing(connection)?
-        || latest_provider_mtimes.iter().any(|(provider, latest)| {
-            match indexed_provider_mtimes.get(provider) {
-                Some(indexed) => latest > indexed,
-                None => true,
+    let indexed = match load_source_manifests(connection) {
+        Ok(manifests) => manifests,
+        Err(err) => {
+            eprintln!("[WARN] Failed to load source manifests: {err}");
+            return Ok(SearchIndexChangeStatus {
+                changed: true,
+                indexed_source_mtime: None,
+                latest_source_mtime: None,
+            });
+        }
+    };
+    let mut changed = indexed.is_empty();
+    for provider in crate::paths::provider_ids() {
+        if changed {
+            break;
+        }
+        match manifest::provider_manifest(provider) {
+            Ok(current) => {
+                if indexed.get(provider).map(String::as_str) != Some(current.as_str()) {
+                    changed = true;
+                }
             }
-        });
-
+            Err(err) => {
+                eprintln!("[WARN] Failed to inspect provider manifest for {provider}: {err}");
+                changed = true;
+            }
+        }
+    }
     Ok(SearchIndexChangeStatus {
         changed,
-        indexed_source_mtime,
-        latest_source_mtime,
+        indexed_source_mtime: None,
+        latest_source_mtime: None,
     })
 }
 
@@ -95,11 +136,26 @@ pub fn refresh_index_with_progress<F>(
 where
     F: FnMut(SyncProgress),
 {
-    refresh_index_inner(connection, Some(on_progress))
+    refresh_index_inner(connection, None, &DeferredPaths::new(), Some(on_progress))
+}
+
+#[allow(dead_code)]
+pub fn refresh_index_with_progress_scoped<F>(
+    connection: &mut Connection,
+    providers: Option<&HashSet<String>>,
+    deferred: &DeferredPaths,
+    on_progress: F,
+) -> Result<RefreshSearchIndexResult, String>
+where
+    F: FnMut(SyncProgress),
+{
+    refresh_index_inner(connection, providers, deferred, Some(on_progress))
 }
 
 fn refresh_index_inner<F>(
     connection: &mut Connection,
+    providers: Option<&HashSet<String>>,
+    deferred: &DeferredPaths,
     mut on_progress: Option<F>,
 ) -> Result<RefreshSearchIndexResult, String>
 where
@@ -113,8 +169,21 @@ where
             total: 0,
         },
     );
-    let scan = session_manager::scan_sessions_with_status();
-    let failed_providers = scan.failed_providers;
+    let (manifest_snapshot, manifest_failures) = collect_manifest_snapshot(connection, providers)?;
+    let scan_providers: HashSet<String> = providers
+        .map(|set| set.clone())
+        .unwrap_or_else(|| crate::paths::provider_ids().map(str::to_string).collect());
+    let effective_providers: HashSet<String> = scan_providers
+        .difference(&manifest_failures)
+        .cloned()
+        .collect();
+    let scope =
+        (providers.is_some() || !manifest_failures.is_empty()).then_some(&effective_providers);
+    let scan = session_manager::scan_sessions_with_scope(scope, deferred);
+    let mut failed_providers = scan.failed_providers;
+    failed_providers.extend(manifest_failures.iter().cloned());
+    failed_providers.sort();
+    failed_providers.dedup();
     let sessions = scan.sessions;
     let scanned_sessions = i64::try_from(sessions.len()).unwrap_or(i64::MAX);
     let mut added_sessions = 0_i64;
@@ -122,6 +191,8 @@ where
     let mut removed_sessions = 0_i64;
     let mut skipped_sessions = 0_i64;
     let mut error_sessions = i64::try_from(failed_providers.len()).unwrap_or(i64::MAX);
+    let mut changed_sessions = Vec::new();
+    let mut session_error_providers = HashSet::new();
 
     let transaction = connection
         .transaction()
@@ -129,6 +200,10 @@ where
     let source_ids = seed_sources(&transaction)?;
     let existing = load_existing_sessions(&transaction)?;
     let failed_source_ids: HashSet<i64> = failed_providers
+        .iter()
+        .filter_map(|provider| source_ids.get(provider).copied())
+        .collect();
+    let scanned_source_ids: HashSet<i64> = effective_providers
         .iter()
         .filter_map(|provider| source_ids.get(provider).copied())
         .collect();
@@ -174,20 +249,53 @@ where
         let project = resolve_project(session, source_path);
 
         match existing.get(&key) {
-            Some(record) if record.matches(&file_state, session, &project) => {
+            Some(record)
+                if record.metadata_matches(session, &project)
+                    && record.content_matches(&file_state, session) =>
+            {
                 skipped_sessions += 1;
             }
+            Some(record) if record.content_matches(&file_state, session) => {
+                match update_session_metadata(&transaction, &source_ids, record, session) {
+                    Ok(()) => {
+                        updated_sessions += 1;
+                        changed_sessions.push(IndexedSourceRef {
+                            provider_id: session.provider_id.clone(),
+                            source_path: source_path.to_string(),
+                        });
+                    }
+                    Err(err) => {
+                        error_sessions += 1;
+                        session_error_providers.insert(session.provider_id.clone());
+                        insert_sync_log(&transaction, source_id, source_path, "error", Some(&err))?;
+                    }
+                }
+            }
             Some(_) => match upsert_session_index(&transaction, &source_ids, session) {
-                Ok(()) => updated_sessions += 1,
+                Ok(()) => {
+                    updated_sessions += 1;
+                    changed_sessions.push(IndexedSourceRef {
+                        provider_id: session.provider_id.clone(),
+                        source_path: source_path.to_string(),
+                    });
+                }
                 Err(err) => {
                     error_sessions += 1;
+                    session_error_providers.insert(session.provider_id.clone());
                     insert_sync_log(&transaction, source_id, source_path, "error", Some(&err))?;
                 }
             },
             None => match upsert_session_index(&transaction, &source_ids, session) {
-                Ok(()) => added_sessions += 1,
+                Ok(()) => {
+                    added_sessions += 1;
+                    changed_sessions.push(IndexedSourceRef {
+                        provider_id: session.provider_id.clone(),
+                        source_path: source_path.to_string(),
+                    });
+                }
                 Err(err) => {
                     error_sessions += 1;
+                    session_error_providers.insert(session.provider_id.clone());
                     insert_sync_log(&transaction, source_id, source_path, "error", Some(&err))?;
                 }
             },
@@ -210,11 +318,43 @@ where
         if seen_keys.contains(&key) {
             continue;
         }
-        if failed_source_ids.contains(&key.source_id) {
+        if failed_source_ids.contains(&key.source_id)
+            || !scanned_source_ids.contains(&key.source_id)
+        {
             continue;
         }
 
+        let provider = provider_name(&source_ids, key.source_id).unwrap_or_default();
+        if deferred.contains_key(provider) {
+            continue;
+        }
+        // A file that still exists may have failed to parse. A different copy
+        // selected for the same native session is a legitimate replacement.
+        if matches!(
+            provider,
+            "claude" | "codex" | "dsh" | "pi" | "omp" | "gemini"
+        ) && !matches!(Path::new(&key.source_path).try_exists(), Ok(false))
+            && !sessions.iter().any(|session| {
+                session.provider_id == provider
+                    && session.session_id == existing_record.provider_session_id
+            })
+        {
+            error_sessions += 1;
+            session_error_providers.insert(provider.to_owned());
+            insert_sync_log(
+                &transaction,
+                key.source_id,
+                &key.source_path,
+                "error",
+                Some("Source could not be scanned, keeping the previous index entry"),
+            )?;
+            continue;
+        }
         delete_indexed_session_row(&transaction, existing_record.session_row_id)?;
+        changed_sessions.push(IndexedSourceRef {
+            provider_id: provider.to_string(),
+            source_path: key.source_path.clone(),
+        });
         insert_sync_log(
             &transaction,
             key.source_id,
@@ -225,11 +365,26 @@ where
         removed_sessions += 1;
     }
 
+    let manifests_to_write: HashMap<String, String> = manifest_snapshot
+        .into_iter()
+        .filter(|(provider, _)| {
+            !deferred.contains_key(provider)
+                && !failed_providers.contains(provider)
+                && !session_error_providers.contains(provider)
+        })
+        .collect();
+    write_source_manifests(&transaction, &manifests_to_write)?;
     cleanup_empty_projects(&transaction)?;
     transaction
         .commit()
         .map_err(|e| format!("Failed to commit refresh transaction: {e}"))?;
 
+    changed_sessions.sort_by(|a, b| {
+        a.provider_id
+            .cmp(&b.provider_id)
+            .then_with(|| a.source_path.cmp(&b.source_path))
+    });
+    changed_sessions.dedup();
     let snapshot = status::get_status(connection)?;
     let result = RefreshSearchIndexResult {
         db_path: snapshot.db_path,
@@ -241,6 +396,7 @@ where
         error_sessions,
         indexed_sessions: snapshot.sessions_count,
         indexed_messages: snapshot.messages_count,
+        changed_sessions,
     };
     emit_progress(
         &mut on_progress,
@@ -305,6 +461,7 @@ fn clear_existing_data(transaction: &Transaction<'_>) -> Result<(), String> {
             DELETE FROM messages;
             DELETE FROM sessions;
             DELETE FROM projects;
+            DELETE FROM source_manifests;
             "#,
         )
         .map_err(|e| format!("Failed to clear previous search index data: {e}"))
@@ -352,8 +509,24 @@ fn upsert_session_index(
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| format!("Session {} has no source_path", session.session_id))?;
 
-    let messages = session_manager::load_messages(&session.provider_id, source_path)
+    let content = session_manager::load_session_content(&session.provider_id, source_path)
         .map_err(|e| format!("Failed to load session messages: {e}"))?;
+    let messages = &content.messages;
+    let tokens_used = content
+        .stats
+        .as_ref()
+        .map(|stats| stats.tokens_used)
+        .unwrap_or(session.tokens_used);
+    let model = content
+        .stats
+        .as_ref()
+        .and_then(|stats| stats.model.as_deref())
+        .or(session.model.as_deref());
+    let unknown_records = content
+        .stats
+        .as_ref()
+        .map(|stats| stats.unknown_records)
+        .unwrap_or(session.unknown_records);
 
     let project = resolve_project(session, source_path);
     let project_id = get_or_create_project(transaction, source_id, &project)?;
@@ -401,6 +574,9 @@ fn upsert_session_index(
                   resume_command = ?,
                   raw_mtime = ?,
                   raw_size = ?,
+                  archived = ?,
+                  tokens_used = ?,
+                  source_revision = ?,
                   indexed_at = datetime('now')
                 WHERE id = ?
                 "#,
@@ -410,7 +586,7 @@ fn upsert_session_index(
                     session.title.as_deref(),
                     session.summary.as_deref(),
                     session.cwd.as_deref(),
-                    session.model.as_deref(),
+                    model,
                     session.created_at,
                     session.last_active_at.or(session.created_at),
                     message_count,
@@ -418,6 +594,9 @@ fn upsert_session_index(
                     session.resume_command.as_deref(),
                     file_state.raw_mtime,
                     file_state.raw_size,
+                    session.archived,
+                    tokens_used,
+                    session.source_revision.as_deref(),
                     existing_session_id,
                 ],
             )
@@ -453,8 +632,11 @@ fn upsert_session_index(
                   has_tool_use,
                   resume_command,
                   raw_mtime,
-                  raw_size
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  raw_size,
+                  archived,
+                  tokens_used,
+                  source_revision
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 "#,
                 params![
                     project_id,
@@ -464,7 +646,7 @@ fn upsert_session_index(
                     session.title.as_deref(),
                     session.summary.as_deref(),
                     session.cwd.as_deref(),
-                    session.model.as_deref(),
+                    model,
                     session.created_at,
                     session.last_active_at.or(session.created_at),
                     message_count,
@@ -472,6 +654,9 @@ fn upsert_session_index(
                     session.resume_command.as_deref(),
                     file_state.raw_mtime,
                     file_state.raw_size,
+                    session.archived,
+                    tokens_used,
+                    session.source_revision.as_deref(),
                 ],
             )
             .map_err(|e| format!("Failed to insert session {}: {e}", session.session_id))?;
@@ -541,20 +726,90 @@ fn upsert_session_index(
             })?;
     }
 
-    if session.unknown_records > 0 {
+    if unknown_records > 0 {
         insert_sync_log(
             transaction,
             source_id,
             source_path,
             "warning",
             Some(&format!(
-                "Ignored {} unknown or malformed source records",
-                session.unknown_records
+                "Ignored {unknown_records} unknown or malformed source records"
             )),
         )
     } else {
         insert_sync_log(transaction, source_id, source_path, "ok", None)
     }
+}
+
+fn update_session_metadata(
+    transaction: &Transaction<'_>,
+    source_ids: &HashMap<String, i64>,
+    record: &IndexedSessionRecord,
+    session: &SessionMeta,
+) -> Result<(), String> {
+    let source_id = source_ids
+        .get(session.provider_id.as_str())
+        .copied()
+        .ok_or_else(|| format!("Missing source id for provider {}", session.provider_id))?;
+    let source_path = session
+        .source_path
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| format!("Session {} has no source_path", session.session_id))?;
+    let project = resolve_project(session, source_path);
+    let project_id = get_or_create_project(transaction, source_id, &project)?;
+    let file_state = read_source_metadata(session);
+    let tokens_used = if session.scan_stats {
+        session.tokens_used
+    } else {
+        record.tokens_used
+    };
+    let model = if session.scan_stats {
+        session.model.as_deref()
+    } else {
+        record.model.as_deref()
+    };
+    transaction
+        .execute(
+            r#"
+            UPDATE sessions SET
+              project_id = ?,
+              provider_session_id = ?,
+              title = ?,
+              summary = ?,
+              cwd = ?,
+              model = ?,
+              created_at = ?,
+              last_active_at = ?,
+              resume_command = ?,
+              raw_mtime = ?,
+              raw_size = ?,
+              archived = ?,
+              tokens_used = ?,
+              source_revision = ?,
+              indexed_at = datetime('now')
+            WHERE id = ?
+            "#,
+            params![
+                project_id,
+                session.session_id,
+                session.title.as_deref(),
+                session.summary.as_deref(),
+                session.cwd.as_deref(),
+                model,
+                session.created_at,
+                session.last_active_at.or(session.created_at),
+                session.resume_command.as_deref(),
+                file_state.raw_mtime,
+                file_state.raw_size,
+                session.archived,
+                tokens_used,
+                session.source_revision.as_deref(),
+                record.session_row_id,
+            ],
+        )
+        .map_err(|e| format!("Failed to update metadata for {}: {e}", session.session_id))?;
+    Ok(())
 }
 
 fn insert_sync_log(
@@ -661,7 +916,10 @@ fn load_existing_sessions(
               s.last_active_at,
               s.resume_command,
               p.display_path,
-              p.display_name
+              p.display_name,
+              s.archived,
+              s.tokens_used,
+              s.source_revision
             FROM sessions s
             JOIN projects p ON p.id = s.project_id
             "#,
@@ -685,6 +943,9 @@ fn load_existing_sessions(
                     resume_command: row.get(12)?,
                     project_display_path: row.get(13)?,
                     project_display_name: row.get(14)?,
+                    archived: row.get::<_, Option<bool>>(15)?.unwrap_or(false),
+                    tokens_used: row.get(16)?,
+                    source_revision: row.get(17)?,
                 },
             ))
         })
@@ -779,176 +1040,91 @@ fn collect_directory_metadata(path: &Path, state: &mut FileState) {
     }
 }
 
-fn indexed_provider_mtimes(connection: &Connection) -> Result<HashMap<String, i64>, String> {
-    let mut stmt = connection
-        .prepare(
-            r#"
-            SELECT src.name, MAX(s.raw_mtime)
-            FROM sessions s
-            JOIN sources src ON src.id = s.source_id
-            GROUP BY src.name
-            "#,
-        )
-        .map_err(|e| format!("Failed to prepare indexed provider mtime query: {e}"))?;
+fn collect_manifest_snapshot(
+    connection: &Connection,
+    providers: Option<&HashSet<String>>,
+) -> Result<(HashMap<String, String>, HashSet<String>), String> {
+    let selected: Vec<&str> = match providers {
+        Some(set) => crate::paths::provider_ids()
+            .filter(|provider| set.contains(*provider))
+            .collect(),
+        None => crate::paths::provider_ids().collect(),
+    };
+    let mut manifests = HashMap::new();
+    let mut failed = HashSet::new();
+    for provider in selected {
+        // Missing roots are normal for providers that have never been used.
+        // Once indexed, an unavailable root cannot confirm any deletions.
+        let root = crate::paths::get_provider_base_dir(provider)?;
+        if !root.exists()
+            && connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sessions s JOIN sources p ON p.id = s.source_id
+                 WHERE p.name = ?1 AND (?1 != 'codex' OR instr(s.source_path, ?2) = 1))",
+                    params![provider, root.to_string_lossy()],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(|e| format!("Failed to check existing {provider} sessions: {e}"))?
+        {
+            failed.insert(provider.to_owned());
+            continue;
+        }
+        match manifest::provider_manifest(provider) {
+            Ok(fingerprint) => {
+                manifests.insert(provider.to_string(), fingerprint);
+            }
+            Err(err) => {
+                eprintln!("[WARN] Failed to inspect provider manifest for {provider}: {err}");
+                failed.insert(provider.to_string());
+            }
+        }
+    }
+    Ok((manifests, failed))
+}
 
+fn write_source_manifests(
+    transaction: &Transaction<'_>,
+    manifests: &HashMap<String, String>,
+) -> Result<(), String> {
+    for (provider, fingerprint) in manifests {
+        transaction
+            .execute(
+                r#"
+                INSERT INTO source_manifests (provider_id, fingerprint, updated_at)
+                VALUES (?, ?, datetime('now'))
+                ON CONFLICT(provider_id) DO UPDATE SET
+                  fingerprint = excluded.fingerprint,
+                  updated_at = excluded.updated_at
+                "#,
+                params![provider, fingerprint],
+            )
+            .map_err(|e| format!("Failed to store manifest for {provider}: {e}"))?;
+    }
+    Ok(())
+}
+
+fn load_source_manifests(connection: &Connection) -> Result<HashMap<String, String>, String> {
+    let mut stmt = connection
+        .prepare("SELECT provider_id, fingerprint FROM source_manifests")
+        .map_err(|e| format!("Failed to prepare source manifest query: {e}"))?;
     let rows = stmt
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
-        .map_err(|e| format!("Failed to query indexed provider mtimes: {e}"))?;
-
-    let mut mtimes = HashMap::new();
+        .map_err(|e| format!("Failed to query source manifests: {e}"))?;
+    let mut manifests = HashMap::new();
     for row in rows {
-        let (provider, mtime) =
-            row.map_err(|e| format!("Failed to read indexed provider mtime: {e}"))?;
-        if let Some(mtime) = mtime {
-            mtimes.insert(provider, mtime);
-        }
+        let (provider, fingerprint) =
+            row.map_err(|e| format!("Failed to read source manifest: {e}"))?;
+        manifests.insert(provider, fingerprint);
     }
-    Ok(mtimes)
+    Ok(manifests)
 }
 
-fn indexed_source_missing(connection: &Connection) -> Result<bool, String> {
-    let mut stmt = connection
-        .prepare("SELECT source_path FROM sessions")
-        .map_err(|e| format!("Failed to prepare indexed source path query: {e}"))?;
-    let rows = stmt
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|e| format!("Failed to query indexed source paths: {e}"))?;
-
-    for row in rows {
-        let source_path = row.map_err(|e| format!("Failed to read indexed source path: {e}"))?;
-        let backing_path = source_path
-            .rsplit_once('#')
-            .map_or(source_path.as_str(), |(path, _)| path);
-        if !Path::new(backing_path).exists() {
-            return Ok(true);
-        }
-    }
-
-    Ok(false)
-}
-
-fn latest_provider_source_mtimes() -> Result<HashMap<String, i64>, String> {
-    let mut latest = HashMap::new();
-    for provider in crate::paths::provider_ids() {
-        let root = crate::paths::get_provider_base_dir(provider)?;
-        if provider == "hermes" {
-            // A Hermes home also contains credentials, skills and caches. Only inspect session stores.
-            let databases = session_manager::providers::hermes::database_paths(&root)?;
-            if let Some(mtime) = databases
-                .iter()
-                .filter_map(|path| session_manager::providers::utils::sqlite_source_state(path).0)
-                .max()
-            {
-                latest.insert(provider.to_string(), mtime);
-            }
-            continue;
-        }
-        let mut roots = vec![root.clone()];
-        if provider == "codex"
-            && root.file_name().and_then(|value| value.to_str()) == Some("sessions")
-        {
-            if let Some(home) = root.parent() {
-                roots.push(home.join("archived_sessions"));
-            }
-        }
-        let mut provider_latest = None;
-        for candidate in roots {
-            collect_latest_source_mtime(provider, &candidate, &candidate, &mut provider_latest);
-        }
-        if let Some(mtime) = provider_latest {
-            latest.insert(provider.to_string(), mtime);
-        }
-    }
-    Ok(latest)
-}
-
-fn collect_latest_source_mtime(provider: &str, root: &Path, path: &Path, latest: &mut Option<i64>) {
-    if !path.exists() {
-        return;
-    }
-    if path.is_file() {
-        if is_source_candidate(provider, root, path) {
-            if let Some(mtime) = file_mtime_ms(path) {
-                if latest.map(|current| mtime > current).unwrap_or(true) {
-                    *latest = Some(mtime);
-                }
-            }
-        }
-        return;
-    }
-
-    let entries = match fs::read_dir(path) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_latest_source_mtime(provider, root, &path, latest);
-            continue;
-        }
-        if !is_source_candidate(provider, root, &path) {
-            continue;
-        }
-        let Some(mtime) = file_mtime_ms(&path) else {
-            continue;
-        };
-        if latest.map(|current| mtime > current).unwrap_or(true) {
-            *latest = Some(mtime);
-        }
-    }
-}
-
-fn is_source_candidate(provider: &str, root: &Path, path: &Path) -> bool {
-    let extension = path.extension().and_then(|ext| ext.to_str());
-    let name = path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    match provider {
-        "codex" => name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"),
-        "gemini" => {
-            matches!(extension, Some("json" | "jsonl")) && path_components_contain(path, "chats")
-        }
-        "opencode" => {
-            matches!(
-                name,
-                "opencode.db" | "opencode.db-wal" | "opencode-next.db" | "opencode-next.db-wal"
-            ) || (extension == Some("json")
-                && (path_under(root, path, "session") || path_under(root, path, "message")))
-        }
-        "openclaw" => {
-            matches!(name, "openclaw-agent.sqlite" | "openclaw-agent.sqlite-wal")
-                || extension == Some("jsonl")
-        }
-        "dsh" => name.ends_with(".jsonl") || name.ends_with(".jsonl.zstd"),
-        _ => extension == Some("jsonl"),
-    }
-}
-
-fn path_under(root: &Path, path: &Path, child: &str) -> bool {
-    path.strip_prefix(root)
-        .ok()
-        .and_then(|relative| relative.components().next())
-        .map(|component| component.as_os_str() == child)
-        .unwrap_or(false)
-}
-
-fn path_components_contain(path: &Path, segment: &str) -> bool {
-    path.components()
-        .any(|component| component.as_os_str() == segment)
-}
-
-fn file_mtime_ms(path: &Path) -> Option<i64> {
-    fs::metadata(path)
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+fn provider_name(source_ids: &HashMap<String, i64>, source_id: i64) -> Option<&str> {
+    source_ids
+        .iter()
+        .find_map(|(name, id)| (*id == source_id).then_some(name.as_str()))
 }
 
 fn resolve_project(session: &SessionMeta, source_path: &str) -> ResolvedProject {
@@ -1074,27 +1250,35 @@ struct IndexedSessionRecord {
     resume_command: Option<String>,
     project_display_path: String,
     project_display_name: String,
+    archived: bool,
+    tokens_used: Option<i64>,
+    source_revision: Option<String>,
 }
 
 impl IndexedSessionRecord {
-    fn matches(
-        &self,
-        file_state: &FileState,
-        session: &SessionMeta,
-        project: &ResolvedProject,
-    ) -> bool {
-        self.raw_mtime == file_state.raw_mtime
-            && self.raw_size == file_state.raw_size
-            && self.provider_session_id == session.session_id
+    fn metadata_matches(&self, session: &SessionMeta, project: &ResolvedProject) -> bool {
+        self.provider_session_id == session.session_id
             && self.title == session.title
             && self.summary == session.summary
             && self.cwd == session.cwd
-            && self.model == session.model
+            && (!session.scan_stats || self.model == session.model)
             && self.created_at == session.created_at
             && self.last_active_at == session.last_active_at.or(session.created_at)
             && self.resume_command == session.resume_command
             && self.project_display_path == project.display_path
             && self.project_display_name == project.display_name
+            && self.archived == session.archived
+            && (!session.scan_stats || self.tokens_used == session.tokens_used)
+    }
+
+    fn content_matches(&self, file_state: &FileState, session: &SessionMeta) -> bool {
+        if let Some(revision) = session.source_revision.as_deref() {
+            self.source_revision.as_deref() == Some(revision)
+        } else {
+            self.raw_mtime == file_state.raw_mtime
+                && self.raw_size == file_state.raw_size
+                && self.source_revision.is_none()
+        }
     }
 }
 
@@ -1111,31 +1295,4 @@ struct ResolvedProject {
     slug: String,
     display_path: String,
     display_name: String,
-}
-
-#[cfg(test)]
-mod source_candidate_tests {
-    use std::path::Path;
-
-    use super::is_source_candidate;
-
-    #[test]
-    fn sqlite_wal_files_are_source_candidates() {
-        let root = Path::new("/data");
-        assert!(is_source_candidate(
-            "opencode",
-            root,
-            Path::new("/data/opencode.db-wal")
-        ));
-        assert!(is_source_candidate(
-            "opencode",
-            root,
-            Path::new("/data/opencode-next.db-wal")
-        ));
-        assert!(is_source_candidate(
-            "openclaw",
-            root,
-            Path::new("/data/openclaw-agent.sqlite-wal")
-        ));
-    }
 }

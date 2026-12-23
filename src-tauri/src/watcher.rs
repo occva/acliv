@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
-use std::sync::mpsc;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, RwLock};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use notify::{
     event::{CreateKind, ModifyKind, RemoveKind},
@@ -13,9 +13,14 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::search_index;
+use crate::search_index::manifest::{self, WatchTarget};
 use crate::search_index::types::IndexedSourceRef;
 
 const SEARCH_INDEX_SYNC_EVENT: &str = "search-index-sync";
+const WATCH_BATCH_WINDOW: Duration = Duration::from_millis(800);
+const STABILITY_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const STABILITY_MAX_WAIT: Duration = Duration::from_millis(1000);
+const WATCH_REDISCOVER_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,7 +91,6 @@ impl SearchIndexSyncEvent {
 
     fn updated(
         result: &search_index::RefreshSearchIndexResult,
-        changed_sources: Vec<IndexedSourceRef>,
         status: search_index::SearchIndexStatus,
     ) -> Self {
         Self {
@@ -101,7 +105,7 @@ impl SearchIndexSyncEvent {
             removed_sessions: Some(result.removed_sessions),
             skipped_sessions: Some(result.skipped_sessions),
             error_sessions: Some(result.error_sessions),
-            changed_sources: Some(changed_sources),
+            changed_sources: Some(result.changed_sessions.clone()),
             status: Some(status),
         }
     }
@@ -126,14 +130,13 @@ impl SearchIndexSyncEvent {
 }
 
 pub fn start_search_index_watcher(app_handle: AppHandle) -> Result<(), String> {
-    let provider_roots = collect_watch_roots()?;
-    if provider_roots.is_empty() {
-        log::info!("Search index watcher skipped: no provider roots found");
-        return Ok(());
+    let targets = manifest::collect_watch_targets();
+    if targets.is_empty() {
+        log::info!("Search index watcher started without existing roots; will rediscover them");
     }
 
     thread::spawn(move || {
-        if let Err(err) = watch_loop(app_handle, provider_roots) {
+        if let Err(err) = watch_loop(app_handle) {
             log::error!("Search index watcher stopped: {err}");
         }
     });
@@ -141,20 +144,35 @@ pub fn start_search_index_watcher(app_handle: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn watch_loop(app_handle: AppHandle, provider_roots: Vec<(String, PathBuf)>) -> Result<(), String> {
-    let (tx, rx) = mpsc::channel::<Vec<PendingWatchChange>>();
+fn watch_loop(app_handle: AppHandle) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel::<WatchMessage>();
     let callback_handle = app_handle.clone();
     let callback_tx = tx.clone();
-    let callback_roots = provider_roots.clone();
+    let shared_targets = Arc::new(RwLock::new(manifest::collect_watch_targets()));
+    let callback_targets = Arc::clone(&shared_targets);
     let mut watcher = RecommendedWatcher::new(
         move |result: notify::Result<notify::Event>| match result {
-            Ok(event) if should_refresh(&event.kind) => {
-                let changed_sources = extract_changed_sources(&callback_roots, &event.paths);
-                if !changed_sources.is_empty() {
-                    let _ = callback_tx.send(changed_sources);
+            Ok(event) => {
+                if event.need_rescan() {
+                    let _ = callback_tx.send(WatchMessage::Rescan);
+                    return;
+                }
+                if !should_refresh(&event.kind) {
+                    return;
+                }
+                let targets = callback_targets
+                    .read()
+                    .map(|guard| guard.clone())
+                    .unwrap_or_default();
+                let changes = extract_changed_sources(&targets, &event.paths);
+                if changes.is_empty() {
+                    if event.paths.is_empty() {
+                        let _ = callback_tx.send(WatchMessage::Rescan);
+                    }
+                } else {
+                    let _ = callback_tx.send(WatchMessage::Changes(changes));
                 }
             }
-            Ok(_) => {}
             Err(err) => {
                 log::error!("Search index watcher notify error: {err}");
                 emit_event(
@@ -167,49 +185,95 @@ fn watch_loop(app_handle: AppHandle, provider_roots: Vec<(String, PathBuf)>) -> 
     )
     .map_err(|e| format!("Failed to create search index watcher: {e}"))?;
 
-    for (_, root) in &provider_roots {
-        watcher
-            .watch(root, RecursiveMode::Recursive)
-            .map_err(|e| format!("Failed to watch {}: {e}", root.display()))?;
-        log::info!("Watching provider root: {}", root.display());
-    }
+    let mut watched = HashMap::<PathBuf, bool>::new();
+    sync_watch_targets(&mut watcher, &mut watched, &shared_targets);
 
+    let mut carry_over: Vec<PendingWatchChange> = Vec::new();
     loop {
-        let mut pending_changes = match rx.recv() {
-            Ok(changed_sources) => changed_sources,
-            Err(_) => return Ok(()),
+        sync_watch_targets(&mut watcher, &mut watched, &shared_targets);
+
+        let (mut pending, mut rescan) = if carry_over.is_empty() {
+            match rx.recv_timeout(WATCH_REDISCOVER_INTERVAL) {
+                Ok(message) => apply_message(Vec::new(), false, message),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        } else {
+            (std::mem::take(&mut carry_over), false)
         };
+
+        let deadline = Instant::now() + WATCH_BATCH_WINDOW;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(message) => {
+                    let (next_pending, next_rescan) = apply_message(Vec::new(), rescan, message);
+                    merge_changed_sources(&mut pending, next_pending);
+                    rescan = next_rescan;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        }
+
+        let (ready, deferred) = stabilize_pending_changes(pending);
+        carry_over = deferred;
+        if ready.is_empty() && !rescan {
+            if !carry_over.is_empty() {
+                thread::sleep(STABILITY_POLL_INTERVAL);
+            }
+            continue;
+        }
+
+        let mut providers: HashSet<String> = if rescan {
+            crate::paths::provider_ids().map(str::to_owned).collect()
+        } else {
+            ready.into_iter().map(|change| change.provider_id).collect()
+        };
+        let mut deferred = crate::session_manager::DeferredPaths::new();
+        for change in &carry_over {
+            let path = &change.fs_path;
+            match change.provider_id.as_str() {
+                "codex" | "dsh" => {}
+                "gemini" if path.file_name().is_some_and(|name| name != "projects.json") => {}
+                _ => {
+                    // Shared metadata can affect every session in this provider.
+                    providers.remove(&change.provider_id);
+                    continue;
+                }
+            }
+            deferred
+                .entry(change.provider_id.clone())
+                .or_default()
+                .insert(path.clone());
+        }
+        if providers.is_empty() {
+            continue;
+        }
+        let scoped_ref = (!rescan || !carry_over.is_empty()).then_some(&providers);
 
         emit_event(
             &app_handle,
             SearchIndexSyncEvent::refreshing("Detected session file changes"),
         );
 
-        while let Ok(batch) = rx.recv_timeout(Duration::from_millis(800)) {
-            merge_changed_sources(&mut pending_changes, batch);
-        }
+        let result =
+            search_index::refresh_index_with_progress_scoped(scoped_ref, &deferred, |progress| {
+                let (phase, label) = match progress.phase {
+                    search_index::SyncProgressPhase::Scanning => ("scanning", "Scanning sessions"),
+                    search_index::SyncProgressPhase::Syncing => ("syncing", "Updating local index"),
+                    search_index::SyncProgressPhase::Done => ("done", "Sync complete"),
+                };
+                emit_event(
+                    &app_handle,
+                    SearchIndexSyncEvent::progress(phase, progress.count, progress.total, label),
+                );
+            });
 
-        wait_for_stable_paths(
-            &mut pending_changes,
-            Duration::from_millis(1800),
-            Duration::from_millis(250),
-        );
-        let changed_sources = pending_changes
-            .iter()
-            .map(|change| change.source.clone())
-            .collect::<Vec<_>>();
-
-        match search_index::refresh_index_with_progress(|progress| {
-            let (phase, label) = match progress.phase {
-                search_index::SyncProgressPhase::Scanning => ("scanning", "Scanning sessions"),
-                search_index::SyncProgressPhase::Syncing => ("syncing", "Updating local index"),
-                search_index::SyncProgressPhase::Done => ("done", "Sync complete"),
-            };
-            emit_event(
-                &app_handle,
-                SearchIndexSyncEvent::progress(phase, progress.count, progress.total, label),
-            );
-        }) {
+        match result {
             Ok(result) => {
                 let status = match search_index::get_index_status() {
                     Ok(status) => status,
@@ -235,42 +299,88 @@ fn watch_loop(app_handle: AppHandle, provider_roots: Vec<(String, PathBuf)>) -> 
                         }
                     }
                 };
-                emit_event(
-                    &app_handle,
-                    SearchIndexSyncEvent::updated(&result, changed_sources, status),
-                );
+                emit_event(&app_handle, SearchIndexSyncEvent::updated(&result, status));
             }
             Err(err) => {
                 log::error!("Search index refresh from watcher failed: {err}");
                 emit_event(&app_handle, SearchIndexSyncEvent::error(err));
             }
         }
+
+        if !carry_over.is_empty() {
+            thread::sleep(STABILITY_POLL_INTERVAL);
+        }
     }
 }
 
-fn collect_watch_roots() -> Result<Vec<(String, PathBuf)>, String> {
-    let mut roots = Vec::new();
-    for provider in crate::paths::provider_ids() {
-        let mut root = crate::paths::get_provider_base_dir(provider)?;
-        if provider == "hermes" && root.is_file() {
-            // A WAL update happens beside the selected database, not in the database file.
-            root.pop();
+fn apply_message(
+    mut pending: Vec<PendingWatchChange>,
+    mut rescan: bool,
+    message: WatchMessage,
+) -> (Vec<PendingWatchChange>, bool) {
+    match message {
+        WatchMessage::Changes(changes) => merge_changed_sources(&mut pending, changes),
+        WatchMessage::Rescan => rescan = true,
+    }
+    (pending, rescan)
+}
+
+enum WatchMessage {
+    Changes(Vec<PendingWatchChange>),
+    Rescan,
+}
+
+fn sync_watch_targets(
+    watcher: &mut RecommendedWatcher,
+    watched: &mut HashMap<PathBuf, bool>,
+    shared_targets: &Arc<RwLock<Vec<WatchTarget>>>,
+) {
+    let targets = manifest::collect_watch_targets();
+    if let Ok(mut guard) = shared_targets.write() {
+        *guard = targets.clone();
+    }
+
+    let mut desired = HashMap::<PathBuf, bool>::new();
+    for target in &targets {
+        desired
+            .entry(target.path.clone())
+            .and_modify(|recursive| *recursive |= target.recursive)
+            .or_insert(target.recursive);
+    }
+
+    watched.retain(|path, _| {
+        if desired.contains_key(path) {
+            true
+        } else {
+            if let Err(err) = watcher.unwatch(path) {
+                log::warn!("Failed to stop watching {}: {err}", path.display());
+            }
+            false
         }
-        if root.exists() {
-            roots.push((provider.to_string(), root.clone()));
+    });
+
+    for (path, recursive) in desired {
+        if watched.get(&path) == Some(&recursive) {
+            continue;
         }
-        if provider == "codex"
-            && root.file_name().and_then(|value| value.to_str()) == Some("sessions")
-        {
-            if let Some(home) = root.parent() {
-                let archived = home.join("archived_sessions");
-                if archived.is_dir() {
-                    roots.push((provider.to_string(), archived));
-                }
+        if watched.contains_key(&path) {
+            let _ = watcher.unwatch(&path);
+        }
+        let mode = if recursive {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
+        };
+        match watcher.watch(&path, mode) {
+            Ok(()) => {
+                watched.insert(path.clone(), recursive);
+                log::info!("Watching provider path: {}", path.display());
+            }
+            Err(err) => {
+                log::warn!("Failed to watch {}: {err}", path.display());
             }
         }
     }
-    Ok(roots)
 }
 
 fn should_refresh(kind: &EventKind) -> bool {
@@ -290,94 +400,125 @@ fn should_refresh(kind: &EventKind) -> bool {
 }
 
 fn extract_changed_sources(
-    provider_roots: &[(String, PathBuf)],
+    provider_roots: &[WatchTarget],
     paths: &[PathBuf],
 ) -> Vec<PendingWatchChange> {
     let mut unique = HashMap::<String, PendingWatchChange>::new();
     for path in paths {
-        for (provider_id, root) in provider_roots {
-            if !path.starts_with(root) {
+        for target in provider_roots {
+            if !path.starts_with(&target.path) {
                 continue;
             }
-            if provider_id == "hermes"
-                && !matches!(
-                    path.file_name().and_then(|name| name.to_str()),
-                    Some("state.db" | "state.db-wal")
-                )
-            {
+            if !manifest::event_provider_matches(&target.provider_id, path) {
                 continue;
             }
-
             let source_path = path.to_string_lossy().to_string();
-            let key = format!("{provider_id}:{source_path}");
+            let key = format!("{}:{source_path}", target.provider_id);
             unique.entry(key).or_insert_with(|| PendingWatchChange {
-                source: IndexedSourceRef {
-                    provider_id: provider_id.clone(),
-                    source_path,
-                },
+                provider_id: target.provider_id.clone(),
                 fs_path: path.clone(),
             });
             break;
         }
     }
-
     unique.into_values().collect()
 }
 
 fn merge_changed_sources(target: &mut Vec<PendingWatchChange>, incoming: Vec<PendingWatchChange>) {
+    if incoming.is_empty() {
+        return;
+    }
     let mut unique = target
         .drain(..)
         .map(|item| {
             (
-                format!("{}:{}", item.source.provider_id, item.source.source_path),
+                format!("{}:{}", item.provider_id, item.fs_path.to_string_lossy()),
                 item,
             )
         })
         .collect::<HashMap<_, _>>();
     for item in incoming {
         unique.insert(
-            format!("{}:{}", item.source.provider_id, item.source.source_path),
+            format!("{}:{}", item.provider_id, item.fs_path.to_string_lossy()),
             item,
         );
     }
     *target = unique.into_values().collect();
 }
 
-fn wait_for_stable_paths(
-    pending_changes: &mut Vec<PendingWatchChange>,
-    stability_threshold: Duration,
-    poll_interval: Duration,
-) {
-    if pending_changes.is_empty() {
-        return;
+fn needs_stability_wait(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    if name.ends_with(".jsonl")
+        || name.ends_with(".sqlite")
+        || name.ends_with(".db")
+        || name.ends_with("-wal")
+        || name.ends_with("-shm")
+        || name.ends_with("-journal")
+    {
+        return false;
+    }
+    matches!(
+        path.extension().and_then(|value| value.to_str()),
+        Some("json" | "zst" | "zstd" | "gz")
+    )
+}
+
+fn stabilize_pending_changes(
+    pending: Vec<PendingWatchChange>,
+) -> (Vec<PendingWatchChange>, Vec<PendingWatchChange>) {
+    let mut ready = Vec::new();
+    let mut waiting = Vec::new();
+    for change in pending {
+        if needs_stability_wait(&change.fs_path) {
+            waiting.push(change);
+        } else {
+            ready.push(change);
+        }
+    }
+    if waiting.is_empty() {
+        return (ready, Vec::new());
     }
 
-    let mut last_seen = pending_changes
+    let mut last_seen = waiting
         .iter()
         .map(|change| (change.fs_path.clone(), read_path_signature(&change.fs_path)))
         .collect::<HashMap<_, _>>();
-    let mut stable_since = SystemTime::now();
+    let deadline = Instant::now() + STABILITY_MAX_WAIT;
+    let mut deferred = Vec::new();
 
     loop {
-        thread::sleep(poll_interval);
-
-        let current = pending_changes
-            .iter()
-            .map(|change| (change.fs_path.clone(), read_path_signature(&change.fs_path)))
-            .collect::<HashMap<_, _>>();
-
-        if current == last_seen {
-            if stable_since.elapsed().unwrap_or_default() >= stability_threshold {
-                return;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if !remaining.is_zero() {
+            thread::sleep(STABILITY_POLL_INTERVAL.min(remaining));
+        }
+        let mut still_waiting = Vec::new();
+        let mut changed = false;
+        for change in waiting {
+            let signature = read_path_signature(&change.fs_path);
+            if last_seen.get(&change.fs_path) == Some(&signature) {
+                ready.push(change);
+            } else {
+                last_seen.insert(change.fs_path.clone(), signature);
+                changed = true;
+                still_waiting.push(change);
             }
-        } else {
-            last_seen = current;
-            stable_since = SystemTime::now();
+        }
+        waiting = still_waiting;
+        if waiting.is_empty() {
+            break;
+        }
+        if changed && Instant::now() >= deadline {
+            deferred.extend(waiting);
+            break;
         }
     }
+    (ready, deferred)
 }
 
-fn read_path_signature(path: &PathBuf) -> PathSignature {
+fn read_path_signature(path: &Path) -> PathSignature {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(_) => return PathSignature::Missing,
@@ -407,12 +548,100 @@ enum PathSignature {
 
 #[derive(Debug, Clone)]
 struct PendingWatchChange {
-    source: IndexedSourceRef,
+    provider_id: String,
     fs_path: PathBuf,
 }
 
 fn emit_event(app_handle: &AppHandle, payload: SearchIndexSyncEvent) {
     if let Err(err) = app_handle.emit(SEARCH_INDEX_SYNC_EVENT, payload) {
         log::error!("Failed to emit search index sync event: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn stability_wait_only_blocks_whole_file_formats() {
+        assert!(!needs_stability_wait(Path::new("session.jsonl")));
+        assert!(!needs_stability_wait(Path::new("state_5.sqlite")));
+        assert!(!needs_stability_wait(Path::new("opencode.db-wal")));
+        assert!(needs_stability_wait(Path::new("session.json")));
+        assert!(needs_stability_wait(Path::new("rollout.jsonl.zst")));
+        assert!(needs_stability_wait(Path::new("session.v4.jsonl.zstd")));
+    }
+
+    #[test]
+    fn stabilization_returns_append_sources_immediately() {
+        let dir = tempdir().expect("tempdir");
+        let jsonl = dir.path().join("session.jsonl");
+        let database = dir.path().join("state.sqlite");
+        fs::write(&jsonl, "{}\n").expect("write jsonl");
+        fs::write(&database, b"sqlite").expect("write database");
+        let pending = vec![
+            PendingWatchChange {
+                provider_id: "claude".to_string(),
+                fs_path: jsonl.clone(),
+            },
+            PendingWatchChange {
+                provider_id: "codex".to_string(),
+                fs_path: database.clone(),
+            },
+        ];
+        let started = Instant::now();
+        let (ready, deferred) = stabilize_pending_changes(pending);
+        assert_eq!(ready.len(), 2);
+        assert!(deferred.is_empty());
+        assert!(started.elapsed() < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn stabilization_defers_file_that_keeps_changing() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("atomic.json");
+        fs::write(&path, "{}").expect("write file");
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer_path = path.clone();
+        let writer_stop = Arc::clone(&stop);
+        let writer = thread::spawn(move || {
+            for index in 0..40 {
+                if writer_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let _ = fs::write(&writer_path, format!("{{\"index\":{index}}}"));
+                thread::sleep(Duration::from_millis(40));
+            }
+        });
+        let pending = vec![PendingWatchChange {
+            provider_id: "gemini".to_string(),
+            fs_path: path.clone(),
+        }];
+        let (ready, deferred) = stabilize_pending_changes(pending);
+        stop.store(true, Ordering::Relaxed);
+        let _ = writer.join();
+        assert!(ready.is_empty());
+        assert_eq!(deferred.len(), 1);
+    }
+
+    #[test]
+    fn stabilization_waits_until_json_file_is_stable() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("projects.json");
+        fs::write(&path, "{}").expect("write json");
+        let pending = vec![PendingWatchChange {
+            provider_id: "gemini".to_string(),
+            fs_path: path,
+        }];
+        let (ready, deferred) = stabilize_pending_changes(pending);
+        assert_eq!(ready.len(), 1);
+        assert!(deferred.is_empty());
     }
 }

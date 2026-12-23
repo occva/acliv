@@ -13,18 +13,39 @@ use crate::session_manager::{SessionMessage, SessionMeta};
 
 const PROVIDER_ID: &str = "hermes";
 
-pub fn scan_sessions() -> Result<Vec<SessionMeta>, String> {
-    scan_root(&get_provider_base_dir(PROVIDER_ID)?)
+pub(crate) fn scan_sessions_partial() -> Result<(Vec<SessionMeta>, bool), String> {
+    let (sessions, failed) = scan_root_partial(&get_provider_base_dir(PROVIDER_ID)?)?;
+    Ok((sessions, !failed.is_empty()))
 }
 
+#[cfg(test)]
 fn scan_root(root: &Path) -> Result<Vec<SessionMeta>, String> {
-    let mut sessions = Vec::new();
-    for database in database_paths(root)? {
-        let reader = open_database(&database)?;
-        scan_database(&reader.connection, &database, &mut sessions)
-            .map_err(|e| format!("Failed to scan Hermes database {}: {e}", database.display()))?;
+    let (sessions, failed) = scan_root_partial(root)?;
+    if failed.is_empty() {
+        Ok(sessions)
+    } else {
+        Err(format!(
+            "Failed to scan {} Hermes databases: {}",
+            failed.len(),
+            failed.join(", ")
+        ))
     }
-    Ok(sessions)
+}
+
+fn scan_root_partial(root: &Path) -> Result<(Vec<SessionMeta>, Vec<String>), String> {
+    let mut sessions = Vec::new();
+    let mut failed = Vec::new();
+    for database in database_paths(root)? {
+        let result = open_database(&database).and_then(|reader| {
+            scan_database(&reader.connection, &database, &mut sessions)
+                .map_err(|e| format!("Failed to scan Hermes database {}: {e}", database.display()))
+        });
+        if let Err(error) = result {
+            eprintln!("[WARN] {error}; keeping previously indexed rows for this database");
+            failed.push(database.to_string_lossy().to_string());
+        }
+    }
+    Ok((sessions, failed))
 }
 
 pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
@@ -137,6 +158,7 @@ struct Database {
 fn open_database(path: &Path) -> Result<Database, String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let opened = Connection::open_with_flags(path, flags).and_then(|connection| {
+        connection.pragma_update(None, "busy_timeout", 250)?;
         // Accessing the schema forces SQLite to initialize a WAL reader.
         connection.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
         Ok(connection)
@@ -256,9 +278,12 @@ fn scan_database(
     sessions: &mut Vec<SessionMeta>,
 ) -> rusqlite::Result<()> {
     let fields = columns(connection, "sessions")?;
-    if fields.is_empty() || columns(connection, "messages")?.is_empty() {
+    let message_fields = columns(connection, "messages")?;
+    if fields.is_empty() || message_fields.is_empty() {
         return Ok(());
     }
+    super::utils::register_transcript_hash(connection)?;
+    let message = |name: &str| optional_column(&message_fields, "m", name);
     let optional = |name: &str| optional_column(&fields, "s", name);
     let title = format!("NULLIF(TRIM({}), '')", optional("title"));
     let tokens = [
@@ -275,10 +300,12 @@ fn scan_database(
         sql
     });
     // Activity is based on the actual transcript, since message_count can lag.
-    // Only fetch a message body when a session has no stored title.
     let sql = format!(
         "WITH active AS (
-             SELECT m.session_id, MAX(m.timestamp) AS last_at
+             SELECT m.session_id, MAX(m.timestamp) AS last_at,
+                    COUNT(*) AS message_count,
+                    transcript_hash(m.id, m.timestamp, m.role, m.content,
+                                    {reasoning}, {calls}, {call_id}, {tool}) AS content_hash
              FROM messages m JOIN sessions s ON s.id = m.session_id
              WHERE s.source IS NOT 'tool' AND s.id <> '' GROUP BY m.session_id
          )
@@ -287,9 +314,14 @@ fn scan_database(
                     SELECT content FROM messages WHERE session_id = s.id AND role = 'user'
                         AND TRIM(content) <> '' ORDER BY timestamp, id LIMIT 1
                 ) END,
-                s.started_at, {ended}, a.last_at, {tokens}, CAST(p.session_id AS TEXT)
+                s.started_at, {ended}, a.last_at, a.message_count, a.content_hash,
+                {tokens}, CAST(p.session_id AS TEXT)
          FROM active a JOIN sessions s ON s.id = a.session_id
          LEFT JOIN active p ON p.session_id = {parent} AND p.session_id <> s.id",
+        reasoning = message("reasoning"),
+        calls = message("tool_calls"),
+        call_id = message("tool_call_id"),
+        tool = message("tool_name"),
         model = optional("model"),
         ended = optional("ended_at"),
         parent = optional("parent_session_id"),
@@ -316,7 +348,18 @@ fn scan_database(
                 .map(|s| content_text(s, false)))
             .and_then(|s| normalize_title_candidate(&s, 160));
         let started = millis(row.get(5)?);
-        let last = started.max(millis(row.get(6)?)).max(millis(row.get(7)?));
+        let ended = millis(row.get(6)?);
+        let last = started.max(ended).max(millis(row.get(7)?));
+        let message_count: i64 = row.get(8)?;
+        let content_hash: i64 = row.get(9)?;
+        let revision = format!(
+            "{}:{}:{}:{}:{}",
+            started.unwrap_or(0),
+            ended.unwrap_or(0),
+            last.unwrap_or(0),
+            message_count,
+            content_hash
+        );
         sessions.push(SessionMeta {
             provider_id: PROVIDER_ID.into(),
             session_id: key(&id),
@@ -330,12 +373,14 @@ fn scan_database(
             source_path: Some(format!("{}#{}", database.display(), encode_id(&id))),
             resume_command: resume_command(profile, &id),
             archived: false,
-            tokens_used: row.get::<_, Option<i64>>(8)?.filter(|n| *n > 0),
-            parent_session_id: row.get::<_, Option<String>>(9)?.as_deref().map(key),
+            tokens_used: row.get::<_, Option<i64>>(10)?.filter(|n| *n > 0),
+            parent_session_id: row.get::<_, Option<String>>(11)?.as_deref().map(key),
             unknown_records: 0,
             source_mtime,
             source_size,
             source_rank: 1,
+            scan_stats: true,
+            source_revision: Some(revision),
         });
     }
     Ok(())
@@ -585,6 +630,30 @@ mod tests {
         assert!(load_from_root(&root.join("state.db"), source(branch)).is_err());
         assert_eq!(scan_root(&work).unwrap().len(), 2);
         assert_eq!(scan_root(&root.join("state.db")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn one_unreadable_profile_does_not_hide_other_profiles() {
+        let home = tempdir().unwrap();
+        let root = home.path();
+        let db = Connection::open(root.join("state.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE sessions(id INTEGER PRIMARY KEY, source TEXT, started_at REAL,
+                 parent_session_id INTEGER, input_tokens INTEGER, output_tokens INTEGER);
+             CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id INTEGER, role TEXT,
+                 content TEXT, timestamp REAL);
+             INSERT INTO sessions VALUES (7, 'cli', 10, NULL, 1, 1);
+             INSERT INTO messages VALUES (1, 7, 'user', 'readable profile', 11);",
+        )
+        .unwrap();
+        let broken = root.join("profiles/broken");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join("state.db"), b"not a sqlite database").unwrap();
+
+        let (sessions, failed) = scan_root_partial(root).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(failed.len(), 1);
+        assert!(failed[0].contains("broken"));
     }
 
     #[test]

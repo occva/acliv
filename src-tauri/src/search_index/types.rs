@@ -53,6 +53,8 @@ pub struct RefreshSearchIndexResult {
     pub error_sessions: i64,
     pub indexed_sessions: i64,
     pub indexed_messages: i64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changed_sessions: Vec<IndexedSourceRef>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,8 +65,7 @@ pub struct SearchIndexChangeStatus {
     pub latest_source_mtime: Option<i64>,
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexedSourceRef {
     pub provider_id: String,
@@ -101,6 +102,9 @@ pub struct IndexedSession {
     pub last_active_at: Option<i64>,
     pub message_count: i64,
     pub has_tool_use: bool,
+    pub archived: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens_used: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

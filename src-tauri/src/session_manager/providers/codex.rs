@@ -1,20 +1,21 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
 use regex::Regex;
-use rusqlite::{Connection, OpenFlags};
+
 use serde_json::Value;
 
 use crate::paths::get_codex_sessions_dir;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
-    extract_text, log_scan_error, normalize_title_candidate, parse_timestamp_to_ms, path_basename,
-    truncate_summary,
+    cached_metadata, context_signature, extract_text, file_signature, log_scan_error,
+    normalize_title_candidate, parse_timestamp_to_ms, path_basename, sqlite_source_state,
+    truncate_summary, FileSignature,
 };
 
 const PROVIDER_ID: &str = "codex";
@@ -62,48 +63,64 @@ struct RolloutParse {
     messages: Vec<SessionMessage>,
 }
 
-pub fn scan_sessions() -> Vec<SessionMeta> {
+pub(crate) fn scan_sessions(deferred: &HashSet<PathBuf>) -> Vec<SessionMeta> {
     let sessions_dir = get_codex_sessions_dir();
     let home = codex_home(&sessions_dir);
     let archived_dir = home.join("archived_sessions");
     let title_index = load_session_title_index(&sessions_dir);
     let history_title_index = load_history_title_index(&sessions_dir);
-    let state_index = load_state_index(&home.join("state_5.sqlite"));
+    let state_database = home.join("state_5.sqlite");
+    let state_index = load_state_index_cached(&state_database);
+    let mut context_paths = vec![
+        state_database.clone(),
+        PathBuf::from(format!("{}-wal", state_database.to_string_lossy())),
+        home.join("session_index.jsonl"),
+        home.join("history.jsonl"),
+    ];
+    if let Some(parent) = sessions_dir.parent() {
+        context_paths.push(parent.join("session_index.jsonl"));
+        context_paths.push(parent.join("history.jsonl"));
+    }
+    let metadata_context = context_signature(&context_paths);
     let mut files = Vec::new();
     collect_rollout_files(&sessions_dir, &mut files);
     collect_rollout_files(&archived_dir, &mut files);
 
     files
         .into_iter()
+        .filter(|path| !deferred.contains(path))
         .filter_map(|path| {
-            let head = read_first_value(&path);
-            if head
-                .as_ref()
-                .and_then(|value| value.get("payload"))
-                .is_some_and(|payload| {
-                    matches!(thread_disposition(payload), ThreadDisposition::Internal)
-                })
-            {
-                return None;
-            }
-            let inferred_id = head
-                .as_ref()
-                .and_then(|value| value.pointer("/payload/id"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .or_else(|| infer_session_id_from_filename(&path));
-            let file_key = rollout_file_name(&path).map(str::to_string);
-            let state = file_key
-                .as_ref()
-                .and_then(|key| state_index.get(key))
-                .or_else(|| inferred_id.as_ref().and_then(|id| state_index.get(id)));
-            parse_session_with_state(
-                &path,
-                &title_index,
-                &history_title_index,
-                state,
-                path.starts_with(&archived_dir),
-            )
+            let signature = file_signature(&path)?;
+            cached_metadata(PROVIDER_ID, &path, signature, metadata_context, || {
+                let head = read_first_value(&path);
+                if head
+                    .as_ref()
+                    .and_then(|value| value.get("payload"))
+                    .is_some_and(|payload| {
+                        matches!(thread_disposition(payload), ThreadDisposition::Internal)
+                    })
+                {
+                    return None;
+                }
+                let inferred_id = head
+                    .as_ref()
+                    .and_then(|value| value.pointer("/payload/id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| infer_session_id_from_filename(&path));
+                let file_key = rollout_file_name(&path).map(str::to_string);
+                let state = file_key
+                    .as_ref()
+                    .and_then(|key| state_index.get(key))
+                    .or_else(|| inferred_id.as_ref().and_then(|id| state_index.get(id)));
+                parse_session_with_state(
+                    &path,
+                    &title_index,
+                    &history_title_index,
+                    state,
+                    path.starts_with(&archived_dir),
+                )
+            })
         })
         .collect()
 }
@@ -671,6 +688,8 @@ fn parse_session_with_state(
         source_mtime,
         source_size,
         source_rank: if archived { 0 } else { 1 },
+        scan_stats: true,
+        source_revision: None,
     })
 }
 
@@ -682,41 +701,83 @@ fn codex_home(sessions_dir: &Path) -> PathBuf {
     }
 }
 
-fn load_state_index(path: &Path) -> HashMap<String, StateRow> {
-    let Ok(connection) = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
-        return HashMap::new();
-    };
-    let Ok(mut statement) = connection.prepare(
-        "SELECT id, rollout_path, cwd, title, name, tokens_used, archived, model, created_at_ms, updated_at_ms FROM threads",
-    ) else {
-        return HashMap::new();
-    };
-    let Ok(rows) = statement.query_map([], |row| {
-        let id: String = row.get(0)?;
-        let rollout_path: Option<String> = row.get(1)?;
-        let title: Option<String> = row.get(3)?;
-        let name: Option<String> = row.get(4)?;
-        Ok((
-            rollout_path,
-            StateRow {
-                id,
-                cwd: row.get(2)?,
-                title: name.filter(|value| !value.trim().is_empty()).or(title),
-                tokens_used: row.get(5)?,
-                archived: row.get::<_, Option<i64>>(6)?.unwrap_or(0) != 0,
-                model: row.get(7)?,
-                created_at: row.get(8)?,
-                updated_at: row.get(9)?,
-            },
-        ))
-    }) else {
-        return HashMap::new();
-    };
+static STATE_INDEX_CACHE: LazyLock<Mutex<HashMap<PathBuf, (u64, HashMap<String, StateRow>)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn state_database_signature(path: &Path) -> u64 {
+    let (mtime, size) = sqlite_source_state(path);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    use std::hash::{Hash, Hasher};
+    mtime.hash(&mut hasher);
+    size.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn load_state_index_cached(path: &Path) -> HashMap<String, StateRow> {
+    let signature = state_database_signature(path);
+    if let Ok(cache) = STATE_INDEX_CACHE.lock() {
+        if let Some((cached_signature, rows)) = cache.get(path) {
+            if *cached_signature == signature {
+                return rows.clone();
+            }
+        }
+    }
+    match load_state_index(path) {
+        Ok(rows) => {
+            if let Ok(mut cache) = STATE_INDEX_CACHE.lock() {
+                cache.insert(path.to_path_buf(), (signature, rows.clone()));
+            }
+            rows
+        }
+        Err(err) => {
+            eprintln!(
+                "[WARN] Failed to read Codex state database {}: {err}",
+                path.display()
+            );
+            STATE_INDEX_CACHE
+                .lock()
+                .ok()
+                .and_then(|cache| cache.get(path).map(|(_, rows)| rows.clone()))
+                .unwrap_or_default()
+        }
+    }
+}
+
+fn load_state_index(path: &Path) -> Result<HashMap<String, StateRow>, String> {
+    if !path.exists() {
+        return Ok(HashMap::new());
+    }
+    let database = super::utils::open_readonly_sqlite(path, "Codex state")?;
+    let mut statement = database
+        .connection
+        .prepare(
+            "SELECT id, rollout_path, cwd, title, name, tokens_used, archived, model, created_at_ms, updated_at_ms FROM threads",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([], |row| {
+            let id: String = row.get(0)?;
+            let rollout_path: Option<String> = row.get(1)?;
+            let title: Option<String> = row.get(3)?;
+            let name: Option<String> = row.get(4)?;
+            Ok((
+                rollout_path,
+                StateRow {
+                    id,
+                    cwd: row.get(2)?,
+                    title: name.filter(|value| !value.trim().is_empty()).or(title),
+                    tokens_used: row.get(5)?,
+                    archived: row.get::<_, Option<i64>>(6)?.unwrap_or(0) != 0,
+                    model: row.get(7)?,
+                    created_at: row.get(8)?,
+                    updated_at: row.get(9)?,
+                },
+            ))
+        })
+        .map_err(|e| e.to_string())?;
     let mut index = HashMap::new();
-    for (rollout_path, state) in rows.flatten() {
+    for row in rows {
+        let (rollout_path, state) = row.map_err(|e| e.to_string())?;
         index.insert(state.id.clone(), state.clone());
         if let Some(name) = rollout_path
             .as_deref()
@@ -727,7 +788,7 @@ fn load_state_index(path: &Path) -> HashMap<String, StateRow> {
             index.insert(name, state);
         }
     }
-    index
+    Ok(index)
 }
 
 fn file_mtime_ms(metadata: &fs::Metadata) -> Option<i64> {
@@ -739,67 +800,94 @@ fn file_mtime_ms(metadata: &fs::Metadata) -> Option<i64> {
         .and_then(|value| i64::try_from(value.as_millis()).ok())
 }
 
+static TITLE_INDEX_CACHE: LazyLock<
+    Mutex<HashMap<PathBuf, (Option<FileSignature>, HashMap<String, String>)>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cached_title_index<F>(path: &Path, parse: F) -> HashMap<String, String>
+where
+    F: FnOnce() -> HashMap<String, String>,
+{
+    let signature = file_signature(path);
+    if let Ok(cache) = TITLE_INDEX_CACHE.lock() {
+        if let Some((cached_signature, titles)) = cache.get(path) {
+            if *cached_signature == signature {
+                return titles.clone();
+            }
+        }
+    }
+    let titles = parse();
+    if let Ok(mut cache) = TITLE_INDEX_CACHE.lock() {
+        cache.insert(path.to_path_buf(), (signature, titles.clone()));
+    }
+    titles
+}
+
 fn load_session_title_index(root: &Path) -> HashMap<String, String> {
     let Some(index_path) = root.parent().map(|path| path.join("session_index.jsonl")) else {
         return HashMap::new();
     };
-    let file = match File::open(index_path) {
-        Ok(file) => file,
-        Err(_) => return HashMap::new(),
-    };
+    cached_title_index(&index_path, || {
+        let file = match File::open(&index_path) {
+            Ok(file) => file,
+            Err(_) => return HashMap::new(),
+        };
 
-    let mut titles = HashMap::new();
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let Some(session_id) = value.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(title) = value
-            .get("thread_name")
-            .and_then(Value::as_str)
-            .and_then(normalize_codex_title_value)
-        else {
-            continue;
-        };
-        titles.insert(session_id.to_string(), title);
-    }
+        let mut titles = HashMap::new();
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            let value: Value = match serde_json::from_str(&line) {
+                Ok(value) => value,
+                Err(_) => continue,
+            };
+            let Some(session_id) = value.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(title) = value
+                .get("thread_name")
+                .and_then(Value::as_str)
+                .and_then(normalize_codex_title_value)
+            else {
+                continue;
+            };
+            titles.insert(session_id.to_string(), title);
+        }
 
-    titles
+        titles
+    })
 }
 
 fn load_history_title_index(root: &Path) -> HashMap<String, String> {
     let Some(history_path) = root.parent().map(|path| path.join("history.jsonl")) else {
         return HashMap::new();
     };
-    let file = match File::open(history_path) {
-        Ok(file) => file,
-        Err(_) => return HashMap::new(),
-    };
-
-    let mut titles = HashMap::new();
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let Some(session_id) = value.get("session_id").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(title) = value
-            .get("text")
-            .and_then(Value::as_str)
-            .and_then(normalize_codex_title_value)
-        else {
-            continue;
+    cached_title_index(&history_path, || {
+        let file = match File::open(&history_path) {
+            Ok(file) => file,
+            Err(_) => return HashMap::new(),
         };
 
-        titles.entry(session_id.to_string()).or_insert(title);
-    }
+        let mut titles = HashMap::new();
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            let value: Value = match serde_json::from_str(&line) {
+                Ok(value) => value,
+                Err(_) => continue,
+            };
+            let Some(session_id) = value.get("session_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(title) = value
+                .get("text")
+                .and_then(Value::as_str)
+                .and_then(normalize_codex_title_value)
+            else {
+                continue;
+            };
 
-    titles
+            titles.entry(session_id.to_string()).or_insert(title);
+        }
+
+        titles
+    })
 }
 
 fn normalize_codex_title_value(value: &str) -> Option<String> {

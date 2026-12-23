@@ -1,6 +1,9 @@
+use std::collections::hash_map::DefaultHasher;
 use std::fs::File;
+use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::{
     collections::{HashMap, HashSet},
     mem,
@@ -12,8 +15,9 @@ use crate::paths::get_claude_projects_dir;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
-    extract_text, log_scan_error, normalize_title_candidate, parse_timestamp_to_ms, path_basename,
-    read_head_tail_lines, truncate_summary,
+    cached_metadata, context_signature, extract_text, file_signature, log_scan_error,
+    normalize_title_candidate, parse_timestamp_to_ms, path_basename, read_head_tail_lines,
+    truncate_summary, FileSignature,
 };
 
 const PROVIDER_ID: &str = "claude";
@@ -24,15 +28,36 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     collect_jsonl_files(&root, &mut files);
 
     let history_title_index = load_history_title_index(&root);
-    let mut title_index_cache: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
-    let mut sessions = Vec::new();
+    let history_context = context_signature(&[history_index_path(&root)]);
+    let mut files_by_parent: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
     for path in files {
-        let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let title_index = title_index_cache
-            .entry(parent.clone())
-            .or_insert_with(|| load_session_title_index(&parent));
-        if let Some(meta) = parse_session(&path, title_index, &history_title_index) {
-            sessions.push(meta);
+        files_by_parent
+            .entry(path.parent().map(Path::to_path_buf).unwrap_or_default())
+            .or_default()
+            .push(path);
+    }
+
+    let mut sessions = Vec::new();
+    for (parent, files) in files_by_parent {
+        let title_index = load_session_title_index(&parent);
+        let title_context = context_signature(&[parent.join("sessions-index.json")]);
+        let branch_index = branch_index_for_dir(&parent);
+        for path in files {
+            let Some(signature) = file_signature(&path) else {
+                continue;
+            };
+            let branch = branch_index.get(&path).cloned().unwrap_or_default();
+            let ancestry = branch_context(&branch);
+            let context =
+                title_context ^ history_context.rotate_left(17) ^ ancestry.rotate_left(31);
+            if let Some(meta) = cached_metadata(PROVIDER_ID, &path, signature, context, || {
+                let mut meta =
+                    parse_session_with_branch(&path, &title_index, &history_title_index, &branch)?;
+                meta.source_revision = Some(format!("{}:{ancestry}", signature.revision));
+                Some(meta)
+            }) {
+                sessions.push(meta);
+            }
         }
     }
 
@@ -347,8 +372,17 @@ fn parse_session(
     title_index: &HashMap<String, String>,
     history_title_index: &HashMap<String, String>,
 ) -> Option<SessionMeta> {
-    let agent_session = is_agent_session(path);
     let branch = branch_info(path);
+    parse_session_with_branch(path, title_index, history_title_index, &branch)
+}
+
+fn parse_session_with_branch(
+    path: &Path,
+    title_index: &HashMap<String, String>,
+    history_title_index: &HashMap<String, String>,
+    branch: &BranchInfo,
+) -> Option<SessionMeta> {
+    let agent_session = is_agent_session(path);
     let (head, tail) = read_head_tail_lines(path, 20, 40).ok()?;
 
     let mut session_id: Option<String> = None;
@@ -477,73 +511,83 @@ fn parse_session(
         source_mtime: None,
         source_size: None,
         source_rank: 1,
+        scan_stats: true,
+        source_revision: None,
     })
 }
 
 fn load_session_title_index(project_dir: &Path) -> HashMap<String, String> {
     let index_path = project_dir.join("sessions-index.json");
-    let data = match std::fs::read_to_string(index_path) {
-        Ok(data) => data,
-        Err(_) => return HashMap::new(),
-    };
-    let value: Value = match serde_json::from_str(&data) {
-        Ok(value) => value,
-        Err(_) => return HashMap::new(),
-    };
-    let Some(entries) = value.get("entries").and_then(Value::as_array) else {
-        return HashMap::new();
-    };
-
-    let mut titles = HashMap::new();
-    for entry in entries {
-        let Some(session_id) = entry.get("sessionId").and_then(Value::as_str) else {
-            continue;
+    cached_title_index(&index_path, || {
+        let data = match std::fs::read_to_string(&index_path) {
+            Ok(data) => data,
+            Err(_) => return HashMap::new(),
         };
-        let Some(title) = entry
-            .get("firstPrompt")
-            .and_then(Value::as_str)
-            .and_then(|value| normalize_title_candidate(value, 160))
-        else {
-            continue;
+        let value: Value = match serde_json::from_str(&data) {
+            Ok(value) => value,
+            Err(_) => return HashMap::new(),
         };
-        titles.insert(session_id.to_string(), title);
-    }
+        let Some(entries) = value.get("entries").and_then(Value::as_array) else {
+            return HashMap::new();
+        };
 
-    titles
+        let mut titles = HashMap::new();
+        for entry in entries {
+            let Some(session_id) = entry.get("sessionId").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(title) = entry
+                .get("firstPrompt")
+                .and_then(Value::as_str)
+                .and_then(|value| normalize_title_candidate(value, 160))
+            else {
+                continue;
+            };
+            titles.insert(session_id.to_string(), title);
+        }
+
+        titles
+    })
 }
 
-fn load_history_title_index(projects_dir: &Path) -> HashMap<String, String> {
-    let history_path = projects_dir
+fn history_index_path(projects_dir: &Path) -> PathBuf {
+    projects_dir
         .parent()
         .map(|dir| dir.join("history.jsonl"))
         .filter(|path| path.exists())
-        .unwrap_or_else(|| projects_dir.join("history.jsonl"));
-    let file = match File::open(history_path) {
-        Ok(file) => file,
-        Err(_) => return HashMap::new(),
-    };
+        .unwrap_or_else(|| projects_dir.join("history.jsonl"))
+}
 
-    let mut titles = HashMap::new();
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let Some(session_id) = value.get("sessionId").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(title) = value
-            .get("display")
-            .and_then(Value::as_str)
-            .and_then(normalize_history_title)
-        else {
-            continue;
+fn load_history_title_index(projects_dir: &Path) -> HashMap<String, String> {
+    let history_path = history_index_path(projects_dir);
+    cached_title_index(&history_path, || {
+        let file = match File::open(&history_path) {
+            Ok(file) => file,
+            Err(_) => return HashMap::new(),
         };
 
-        titles.entry(session_id.to_string()).or_insert(title);
-    }
+        let mut titles = HashMap::new();
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            let value: Value = match serde_json::from_str(&line) {
+                Ok(value) => value,
+                Err(_) => continue,
+            };
+            let Some(session_id) = value.get("sessionId").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(title) = value
+                .get("display")
+                .and_then(Value::as_str)
+                .and_then(normalize_history_title)
+            else {
+                continue;
+            };
 
-    titles
+            titles.entry(session_id.to_string()).or_insert(title);
+        }
+
+        titles
+    })
 }
 
 fn extract_first_user_title(value: &Value) -> Option<String> {
@@ -582,81 +626,189 @@ fn normalize_claude_prompt_title(value: &str) -> Option<String> {
     normalize_title_candidate(trimmed, 160)
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct BranchInfo {
     parent_session_id: Option<String>,
     inherited_uuids: HashSet<String>,
+}
+
+struct UuidSetEntry {
+    signature: FileSignature,
+    uuids: HashSet<String>,
+}
+
+static UUID_SET_CACHE: LazyLock<Mutex<HashMap<PathBuf, UuidSetEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static ROOT_UUID_CACHE: LazyLock<Mutex<HashMap<PathBuf, (FileSignature, Option<String>)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static TITLE_INDEX_CACHE: LazyLock<
+    Mutex<HashMap<PathBuf, (Option<FileSignature>, HashMap<String, String>)>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cached_title_index<F>(path: &Path, parse: F) -> HashMap<String, String>
+where
+    F: FnOnce() -> HashMap<String, String>,
+{
+    let signature = file_signature(path);
+    if let Ok(cache) = TITLE_INDEX_CACHE.lock() {
+        if let Some((cached_signature, titles)) = cache.get(path) {
+            if *cached_signature == signature {
+                return titles.clone();
+            }
+        }
+    }
+    let titles = parse();
+    if let Ok(mut cache) = TITLE_INDEX_CACHE.lock() {
+        cache.insert(path.to_path_buf(), (signature, titles.clone()));
+    }
+    titles
 }
 
 fn branch_info(path: &Path) -> BranchInfo {
     if is_agent_session(path) {
         return BranchInfo::default();
     }
-    let Some(root_uuid) = first_uuid(path) else {
-        return BranchInfo::default();
-    };
     let Some(parent) = path.parent() else {
         return BranchInfo::default();
     };
-    let Some(current_created) = file_created_key(path) else {
-        return BranchInfo::default();
-    };
+    branch_index_for_dir(parent)
+        .remove(path)
+        .unwrap_or_default()
+}
+
+fn branch_context(branch: &BranchInfo) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    branch.parent_session_id.hash(&mut hasher);
+    let mut uuids: Vec<&String> = branch.inherited_uuids.iter().collect();
+    uuids.sort();
+    for uuid in uuids {
+        uuid.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn branch_index_for_dir(parent: &Path) -> HashMap<PathBuf, BranchInfo> {
     let Ok(entries) = std::fs::read_dir(parent) else {
-        return BranchInfo::default();
+        return HashMap::new();
     };
-    let mut earlier = Vec::new();
+    let mut groups: HashMap<String, Vec<(u128, PathBuf)>> = HashMap::new();
     for entry in entries.flatten() {
         let candidate = entry.path();
-        if candidate == path
-            || candidate.extension().and_then(|value| value.to_str()) != Some("jsonl")
+        if candidate.extension().and_then(|value| value.to_str()) != Some("jsonl")
             || is_agent_session(&candidate)
-            || first_uuid(&candidate).as_deref() != Some(root_uuid.as_str())
         {
             continue;
         }
+        let Some(root_uuid) = cached_first_uuid(&candidate) else {
+            continue;
+        };
         let Some(created) = file_created_key(&candidate) else {
             continue;
         };
-        if created < current_created {
-            earlier.push((created, candidate));
+        groups
+            .entry(root_uuid)
+            .or_default()
+            .push((created, candidate));
+    }
+
+    let mut index = HashMap::new();
+    for (_, mut group) in groups {
+        group.sort_by(|(a_created, a_path), (b_created, b_path)| {
+            a_created.cmp(b_created).then_with(|| a_path.cmp(b_path))
+        });
+        let mut inherited = HashSet::new();
+        let mut first_id: Option<String> = None;
+        let mut position = 0;
+        while position < group.len() {
+            let created = group[position].0;
+            let mut end = position;
+            while end < group.len() && group[end].0 == created {
+                end += 1;
+            }
+            for (_, path) in &group[position..end] {
+                let branch = if let Some(parent_id) = &first_id {
+                    BranchInfo {
+                        parent_session_id: Some(parent_id.clone()),
+                        inherited_uuids: inherited.clone(),
+                    }
+                } else {
+                    BranchInfo::default()
+                };
+                index.insert(path.clone(), branch);
+            }
+            if first_id.is_none() {
+                first_id = group
+                    .get(position)
+                    .and_then(|(_, path)| infer_session_id_from_filename(path));
+            }
+            for (_, path) in &group[position..end] {
+                inherited.extend(cached_uuids(path));
+            }
+            position = end;
         }
     }
-    earlier.sort_by_key(|(created, _)| *created);
-    let Some((_, original)) = earlier.first() else {
-        return BranchInfo::default();
+    index
+}
+
+fn cached_first_uuid(path: &Path) -> Option<String> {
+    let signature = file_signature(path)?;
+    if let Ok(cache) = ROOT_UUID_CACHE.lock() {
+        if let Some((cached_signature, uuid)) = cache.get(path) {
+            if *cached_signature == signature {
+                return uuid.clone();
+            }
+        }
+    }
+    let mut root_uuid = None;
+    if let Ok(file) = File::open(path) {
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if let Some(uuid) = value.get("uuid").and_then(Value::as_str) {
+                root_uuid = Some(uuid.to_string());
+                break;
+            }
+        }
+    }
+    if let Ok(mut cache) = ROOT_UUID_CACHE.lock() {
+        cache.insert(path.to_path_buf(), (signature, root_uuid.clone()));
+    }
+    root_uuid
+}
+
+fn cached_uuids(path: &Path) -> HashSet<String> {
+    let Some(signature) = file_signature(path) else {
+        return HashSet::new();
     };
-    let mut inherited_uuids = HashSet::new();
-    for (_, candidate) in &earlier {
-        collect_uuids(candidate, &mut inherited_uuids);
-    }
-    BranchInfo {
-        parent_session_id: infer_session_id_from_filename(original),
-        inherited_uuids,
-    }
-}
-
-fn first_uuid(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        let value: Value = serde_json::from_str(&line).ok()?;
-        if let Some(uuid) = value.get("uuid").and_then(Value::as_str) {
-            return Some(uuid.to_string());
+    if let Ok(cache) = UUID_SET_CACHE.lock() {
+        if let Some(entry) = cache.get(path) {
+            if entry.signature == signature {
+                return entry.uuids.clone();
+            }
         }
     }
-    None
-}
-
-fn collect_uuids(path: &Path, target: &mut HashSet<String>) {
+    let mut uuids = HashSet::new();
     let Ok(file) = File::open(path) else {
-        return;
+        return uuids;
     };
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         if let Ok(value) = serde_json::from_str::<Value>(&line) {
             if let Some(uuid) = value.get("uuid").and_then(Value::as_str) {
-                target.insert(uuid.to_string());
+                uuids.insert(uuid.to_string());
             }
         }
     }
+    if let Ok(mut cache) = UUID_SET_CACHE.lock() {
+        cache.insert(
+            path.to_path_buf(),
+            UuidSetEntry {
+                signature,
+                uuids: uuids.clone(),
+            },
+        );
+    }
+    uuids
 }
 
 fn file_created_key(path: &Path) -> Option<u128> {

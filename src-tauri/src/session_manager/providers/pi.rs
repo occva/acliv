@@ -1,16 +1,18 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::paths::{get_omp_sessions_dir, get_pi_sessions_dir};
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
-    extract_text, log_scan_error, normalize_title_candidate, parse_timestamp_to_ms, path_basename,
-    read_head_tail_lines, truncate_summary,
+    extract_text, file_signature, log_scan_error, normalize_title_candidate, parse_timestamp_to_ms,
+    path_basename, read_head_tail_lines, truncate_summary, FileSignature,
 };
 
 const PROVIDER_ID: &str = "pi";
@@ -26,42 +28,145 @@ pub fn scan_omp_sessions() -> Vec<SessionMeta> {
 
 fn scan_sessions_for(provider_id: &str, root: PathBuf) -> Vec<SessionMeta> {
     let mut files = Vec::new();
-    collect_jsonl_files(provider_id, &root, &mut files);
+    collect_jsonl_files(provider_id, &root, &root, &mut files);
     files
         .into_iter()
-        .filter_map(|path| parse_session(&path, provider_id))
+        .filter_map(|path| {
+            let signature = file_signature(&path)?;
+            super::utils::cached_metadata(provider_id, &path, signature, 0, || {
+                let mut meta = parse_session(&path, provider_id)?;
+                meta.source_revision = Some(signature.revision.to_string());
+                Some(meta)
+            })
+        })
         .collect()
 }
 
 pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
-    let file = File::open(path).map_err(|e| format!("Failed to open Pi session file: {e}"))?;
-    let reader = BufReader::new(file);
-    let mut messages = Vec::new();
-    let mut tool_names = HashMap::new();
+    load_messages_with_stats(path).map(|(messages, _)| messages)
+}
 
-    for line in reader.lines() {
-        let line = match line {
+const APPEND_CACHE_LIMIT: usize = 64;
+
+#[derive(Default)]
+struct PiAppendState {
+    signature: Option<FileSignature>,
+    offset: u64,
+    prefix: Sha256,
+    messages: Vec<SessionMessage>,
+    tool_names: HashMap<String, String>,
+    stats: PiStats,
+}
+
+static PI_APPEND_CACHE: LazyLock<Mutex<HashMap<PathBuf, PiAppendState>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn load_messages_with_stats(
+    path: &Path,
+) -> Result<(Vec<SessionMessage>, PiStats), String> {
+    let mut file = File::open(path).map_err(|e| format!("Failed to open Pi session file: {e}"))?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    let signature = FileSignature::from_metadata(&metadata);
+    let mut state = PI_APPEND_CACHE
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.remove(path))
+        .unwrap_or_default();
+    if state.signature != Some(signature) {
+        parse_pi_append(&mut file, &mut state, signature)?;
+    }
+    let result = (state.messages.clone(), state.stats.clone());
+    if let Ok(mut cache) = PI_APPEND_CACHE.lock() {
+        if cache.len() >= APPEND_CACHE_LIMIT {
+            if let Some(key) = cache.keys().next().cloned() {
+                cache.remove(&key);
+            }
+        }
+        cache.insert(path.to_path_buf(), state);
+    }
+    Ok(result)
+}
+
+fn parse_pi_append(
+    file: &mut File,
+    state: &mut PiAppendState,
+    signature: FileSignature,
+) -> Result<(), String> {
+    if let Some(previous) = state.signature {
+        // A rewrite can leave the old tail intact. Verify all consumed bytes
+        // on the same handle used to read the appended records.
+        let mut prefix = Sha256::new();
+        let appended = signature.size > previous.size
+            && std::io::copy(&mut file.by_ref().take(state.offset), &mut prefix)
+                .map_err(|e| e.to_string())?
+                == state.offset
+            && prefix.finalize() == state.prefix.clone().finalize();
+        if !appended {
+            *state = PiAppendState::default();
+            file.rewind().map_err(|e| e.to_string())?;
+        }
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read Pi session file: {e}"))?;
+
+    let mut position = 0_usize;
+    while position < bytes.len() {
+        let newline = bytes[position..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map(|offset| position + offset);
+        let (end, consume_end, has_newline) = match newline {
+            Some(index) => (index, index + 1, true),
+            None => (bytes.len(), bytes.len(), false),
+        };
+        let raw_line = &bytes[position..end];
+        let Ok(line) = std::str::from_utf8(raw_line) else {
+            if has_newline {
+                state.stats.unknown_records = state.stats.unknown_records.saturating_add(1);
+                position = consume_end;
+                continue;
+            }
+            break;
+        };
+        if line.trim().is_empty() {
+            if has_newline {
+                position = consume_end;
+                continue;
+            }
+            break;
+        }
+        let value: Value = match serde_json::from_str(line) {
             Ok(value) => value,
-            Err(_) => continue,
+            Err(_) => {
+                if has_newline {
+                    state.stats.unknown_records = state.stats.unknown_records.saturating_add(1);
+                    position = consume_end;
+                    continue;
+                }
+                // 末尾不完整行留给下一批，不推进读取进度。
+                break;
+            }
         };
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(parsed) => parsed,
-            Err(_) => continue,
-        };
-
+        accumulate_pi_stats(&mut state.stats, &value);
         let event_type = value.get("type").and_then(Value::as_str);
         let has_legacy_message = value.get("role").is_some() || value.get("content").is_some();
-        if event_type.is_some() && event_type != Some("message") {
-            continue;
+        if event_type.is_none() || event_type == Some("message") {
+            if event_type.is_some() || has_legacy_message {
+                append_pi_message(&mut state.messages, &mut state.tool_names, &value);
+            }
         }
-        if event_type.is_none() && !has_legacy_message {
-            continue;
-        }
-
-        append_pi_message(&mut messages, &mut tool_names, &value);
+        position = consume_end;
     }
 
-    Ok(messages)
+    if position > 0 {
+        state.offset = state
+            .offset
+            .saturating_add(u64::try_from(position).unwrap_or(u64::MAX));
+        state.prefix.update(&bytes[..position]);
+    }
+    state.signature = Some(signature);
+    Ok(())
 }
 
 fn append_pi_message(
@@ -333,53 +438,37 @@ fn delete_session_for(
     Ok(true)
 }
 
-#[derive(Default)]
-struct PiStats {
-    model: Option<String>,
-    tokens_used: Option<i64>,
-    unknown_records: u32,
+#[derive(Default, Clone)]
+pub(crate) struct PiStats {
+    pub(crate) model: Option<String>,
+    pub(crate) tokens_used: Option<i64>,
+    pub(crate) unknown_records: u32,
 }
 
-fn scan_pi_stats(path: &Path) -> PiStats {
-    let Ok(file) = File::open(path) else {
-        return PiStats::default();
-    };
-    let mut stats = PiStats::default();
-    for line in BufReader::new(file).lines() {
-        let Ok(line) = line else {
-            stats.unknown_records = stats.unknown_records.saturating_add(1);
-            break;
-        };
-        let Ok(value) = serde_json::from_str::<Value>(&line) else {
-            stats.unknown_records = stats.unknown_records.saturating_add(1);
-            continue;
-        };
-        match value.get("type").and_then(Value::as_str) {
-            Some("session" | "model_change" | "thinking_level_change") => {}
-            Some("message") => {
-                let Some(message) = value.get("message") else {
-                    stats.unknown_records = stats.unknown_records.saturating_add(1);
-                    continue;
-                };
-                if let Some(model) = message.get("model").and_then(Value::as_str) {
-                    stats.model = Some(model.to_string());
-                }
-                if message.get("role").and_then(Value::as_str) == Some("assistant") {
-                    if let Some(tokens) = message
-                        .pointer("/usage/totalTokens")
-                        .and_then(Value::as_i64)
-                        .filter(|value| *value >= 0)
-                    {
-                        stats.tokens_used =
-                            Some(stats.tokens_used.unwrap_or(0).saturating_add(tokens));
-                    }
+fn accumulate_pi_stats(stats: &mut PiStats, value: &Value) {
+    match value.get("type").and_then(Value::as_str) {
+        Some("session" | "model_change" | "thinking_level_change") => {}
+        Some("message") => {
+            let Some(message) = value.get("message") else {
+                stats.unknown_records = stats.unknown_records.saturating_add(1);
+                return;
+            };
+            if let Some(model) = message.get("model").and_then(Value::as_str) {
+                stats.model = Some(model.to_string());
+            }
+            if message.get("role").and_then(Value::as_str) == Some("assistant") {
+                if let Some(tokens) = message
+                    .pointer("/usage/totalTokens")
+                    .and_then(Value::as_i64)
+                    .filter(|value| *value >= 0)
+                {
+                    stats.tokens_used = Some(stats.tokens_used.unwrap_or(0).saturating_add(tokens));
                 }
             }
-            None if value.get("role").is_some() || value.get("content").is_some() => {}
-            _ => stats.unknown_records = stats.unknown_records.saturating_add(1),
         }
+        None if value.get("role").is_some() || value.get("content").is_some() => {}
+        _ => stats.unknown_records = stats.unknown_records.saturating_add(1),
     }
-    stats
 }
 
 fn parse_session(path: &Path, provider_id: &str) -> Option<SessionMeta> {
@@ -409,12 +498,21 @@ fn parse_session(path: &Path, provider_id: &str) -> Option<SessionMeta> {
 
     let mut last_active_at = None;
     let mut summary = None;
+    let mut tail_model = None;
     for line in tail.iter().rev() {
         let value: Value = match serde_json::from_str(line) {
             Ok(parsed) => parsed,
             Err(_) => continue,
         };
 
+        tail_model = tail_model
+            .or_else(|| {
+                value
+                    .pointer("/message/model")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .or_else(|| extract_pi_model(&value));
         last_active_at = last_active_at.or_else(|| extract_pi_timestamp(&value));
         if summary.is_none() {
             let content = extract_pi_content(&value);
@@ -427,8 +525,7 @@ fn parse_session(path: &Path, provider_id: &str) -> Option<SessionMeta> {
             break;
         }
     }
-    let stats = scan_pi_stats(path);
-    model = stats.model.or(model);
+    model = tail_model.or(model);
 
     let session_id = session_id
         .or_else(|| path.file_stem()?.to_str().map(str::to_string))
@@ -457,12 +554,14 @@ fn parse_session(path: &Path, provider_id: &str) -> Option<SessionMeta> {
         source_path: Some(path.to_string_lossy().to_string()),
         resume_command,
         archived: false,
-        tokens_used: stats.tokens_used,
+        tokens_used: None,
         parent_session_id: None,
-        unknown_records: stats.unknown_records,
+        unknown_records: 0,
         source_mtime: None,
         source_size: None,
         source_rank: 1,
+        scan_stats: false,
+        source_revision: None,
     })
 }
 
@@ -560,15 +659,15 @@ fn parse_pi_timestamp_value(value: &Value) -> Option<i64> {
     }
 }
 
-fn collect_jsonl_files(provider_id: &str, root: &Path, files: &mut Vec<PathBuf>) {
-    if !root.exists() {
+fn collect_jsonl_files(provider_id: &str, root: &Path, current: &Path, files: &mut Vec<PathBuf>) {
+    if !current.exists() {
         return;
     }
 
-    let entries = match std::fs::read_dir(root) {
+    let entries = match std::fs::read_dir(current) {
         Ok(entries) => entries,
         Err(err) => {
-            log_scan_error(provider_id, root, &err);
+            log_scan_error(provider_id, current, &err);
             return;
         }
     };
@@ -576,8 +675,13 @@ fn collect_jsonl_files(provider_id: &str, root: &Path, files: &mut Vec<PathBuf>)
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_jsonl_files(provider_id, &path, files);
+            collect_jsonl_files(provider_id, root, &path, files);
         } else if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
+            if provider_id == OMP_PROVIDER_ID
+                && !super::utils::is_omp_session_candidate(root, &path)
+            {
+                continue;
+            }
             files.push(path);
         }
     }
@@ -590,6 +694,95 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn omp_sidecar_trace_files_are_not_scanned_as_sessions() {
+        let dir = tempdir().expect("tempdir");
+        let project = dir.path().join("D--work");
+        let session_dir = project.join("2026-06-01T00-00-00-000Z_session-a");
+        fs::create_dir_all(&session_dir).expect("create sidecar dir");
+        let session = project.join("2026-06-01T00-00-00-000Z_session-a.jsonl");
+        fs::write(
+            &session,
+            r#"{"type":"session","id":"session-a","timestamp":"2026-06-01T00:00:00Z","cwd":"D:\\work"}"#,
+        )
+        .expect("write session meta");
+        fs::write(session_dir.join("changes.jsonl"), "{}\n").expect("write sidecar trace");
+
+        let sessions = scan_sessions_for(OMP_PROVIDER_ID, dir.path().to_path_buf());
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, "session-a");
+    }
+
+    #[test]
+    fn load_messages_reads_appended_records_incrementally() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("append.jsonl");
+        let first =
+            r#"{"id":"u1","role":"user","content":"first","timestamp":"2026-06-01T00:00:00Z"}"#;
+        let second = r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"second"}],"usage":{"totalTokens":7}}}"#;
+        fs::write(&path, format!("{first}\n")).expect("write first record");
+
+        let (messages, stats) = load_messages_with_stats(&path).expect("load first record");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "first");
+        assert_eq!(stats.tokens_used, None);
+
+        let half = second.len() / 2;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, second[..half].as_bytes()))
+            .expect("append partial record");
+        let (messages, _) = load_messages_with_stats(&path).expect("load with partial record");
+        assert_eq!(messages.len(), 1, "incomplete trailing line must wait");
+
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| {
+                std::io::Write::write_all(&mut file, second[half..].as_bytes())?;
+                std::io::Write::write_all(&mut file, b"\n")
+            })
+            .expect("complete appended record");
+        let (messages, stats) = load_messages_with_stats(&path).expect("load completed append");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].content, "second");
+        assert_eq!(stats.tokens_used, Some(7));
+
+        fs::write(&path, format!("{first}\n")).expect("truncate file");
+        let (messages, stats) = load_messages_with_stats(&path).expect("reload truncated file");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(stats.tokens_used, None);
+
+        let dir2 = tempdir().expect("tempdir");
+        let path2 = dir2.path().join("replace.jsonl");
+        fs::write(&path2, format!("{first}\n")).expect("write replace fixture");
+        load_messages_with_stats(&path2).expect("prime replace cache");
+        let other = r#"{"id":"u9","role":"user","content":"replacement","timestamp":"2026-06-01T00:00:09Z"}"#;
+        fs::write(&path2, format!("{other}\n")).expect("replace file");
+        let (messages, _) = load_messages_with_stats(&path2).expect("load replacement");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "replacement");
+    }
+
+    #[test]
+    fn replacement_and_append_with_identical_tail_invalidates_old_messages() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let replacement = dir.path().join("new.jsonl");
+        let row = |text: &str| format!("{{\"role\":\"user\",\"content\":\"{text}\"}}\n");
+        let tail = row(&"x".repeat(2048));
+        fs::write(&path, row("old") + &tail).unwrap();
+        assert_eq!(load_messages(&path).unwrap()[0].content, "old");
+        fs::write(&replacement, row("new") + &tail + &row("next")).unwrap();
+        fs::rename(replacement, &path).unwrap();
+        let messages = load_messages(&path).unwrap();
+        assert_eq!(messages[0].content, "new");
+        assert_eq!(messages[2].content, "next");
+        fs::write(&path, row("mod") + &tail + &row("next") + &row("last")).unwrap();
+        assert_eq!(load_messages(&path).unwrap()[0].content, "mod");
+    }
 
     #[test]
     fn load_messages_preserves_tree_links() {
@@ -680,7 +873,7 @@ mod tests {
         .join("\n");
         fs::write(&path, content).expect("write Pi fixture");
 
-        let messages = load_messages(&path).expect("load Pi fixture");
+        let (messages, stats) = load_messages_with_stats(&path).expect("load Pi fixture");
         assert!(messages.iter().any(|message| message.content == "[Image]"));
         assert!(messages
             .iter()
@@ -688,8 +881,9 @@ mod tests {
         assert!(messages
             .iter()
             .any(|message| message.kind == "tool_result" && message.is_error));
+        assert_eq!(stats.model.as_deref(), Some("pi-model"));
+        assert_eq!(stats.tokens_used, Some(42));
         let meta = parse_session(&path, PROVIDER_ID).expect("parse Pi metadata");
-        assert_eq!(meta.model.as_deref(), Some("pi-model"));
-        assert_eq!(meta.tokens_used, Some(42));
+        assert!(!meta.scan_stats);
     }
 }

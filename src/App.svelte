@@ -28,6 +28,7 @@
     providerId: string; sessionId: string; title?: string; summary?: string;
     projectDir?: string | null; cwd?: string | null; model?: string | null;
     createdAt?: number; lastActiveAt?: number; sourcePath?: string; resumeCommand?: string;
+    archived?: boolean; tokensUsed?: number;
   }
   interface ProjectInfo { name: string; conversation_count: number; latest_date: string; }
   interface ConvSummary {
@@ -291,6 +292,8 @@
       lastActiveAt: indexed.lastActiveAt,
       sourcePath: indexed.sourcePath,
       resumeCommand: indexed.resumeCommand,
+      archived: indexed.archived,
+      tokensUsed: indexed.tokensUsed ?? undefined,
     };
   }
 
@@ -935,11 +938,6 @@
       ).values(),
     );
     if (uniqueSources.length === 0) return false;
-    if (uniqueSources.some(source => !source.sourcePath.toLowerCase().endsWith('.jsonl'))) {
-      const sessions = await loadSessionInventory(searchIndexReady);
-      applyLoadedSessions(sessions);
-      return true;
-    }
 
     const grouped = new Map<string, string[]>();
     for (const source of uniqueSources) {
@@ -1181,10 +1179,11 @@
         pendingWatcherSources.set(watcherSourceKey(source), source);
       }
     }
-    if (watcherReloadTimer) clearTimeout(watcherReloadTimer);
+    if (watcherReloadTimer) return;
     watcherReloadTimer = setTimeout(() => {
+      watcherReloadTimer = null;
       void flushWatcherReload();
-    }, 1800);
+    }, 200);
   }
 
   async function flushWatcherReload() {

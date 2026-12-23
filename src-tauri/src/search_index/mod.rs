@@ -1,6 +1,7 @@
 mod db;
 mod error;
 mod indexer;
+pub(crate) mod manifest;
 mod query;
 mod schema;
 mod status;
@@ -83,6 +84,18 @@ pub fn refresh_index() -> Result<RefreshSearchIndexResult, String> {
     indexer::refresh_index(&mut connection)
 }
 
+#[allow(dead_code)]
+pub(crate) fn refresh_index_scoped(
+    providers: &std::collections::HashSet<String>,
+) -> Result<RefreshSearchIndexResult, String> {
+    let _guard = INDEX_WRITE_LOCK
+        .lock()
+        .map_err(|_| "Search index write lock is poisoned".to_string())?;
+    let mut connection = db::open_connection()?;
+    schema::run_migrations(&connection)?;
+    indexer::refresh_index_scoped(&mut connection, Some(providers))
+}
+
 pub fn has_index_changes() -> Result<SearchIndexChangeStatus, String> {
     if !search_db_exists() {
         return Ok(SearchIndexChangeStatus {
@@ -103,12 +116,24 @@ pub(crate) fn refresh_index_with_progress<F>(
 where
     F: FnMut(SyncProgress),
 {
+    refresh_index_with_progress_scoped(None, &Default::default(), on_progress)
+}
+
+#[allow(dead_code)]
+pub(crate) fn refresh_index_with_progress_scoped<F>(
+    providers: Option<&std::collections::HashSet<String>>,
+    deferred: &crate::session_manager::DeferredPaths,
+    on_progress: F,
+) -> Result<RefreshSearchIndexResult, String>
+where
+    F: FnMut(SyncProgress),
+{
     let _guard = INDEX_WRITE_LOCK
         .lock()
         .map_err(|_| "Search index write lock is poisoned".to_string())?;
     let mut connection = db::open_connection()?;
     schema::run_migrations(&connection)?;
-    indexer::refresh_index_with_progress(&mut connection, on_progress)
+    indexer::refresh_index_with_progress_scoped(&mut connection, providers, deferred, on_progress)
 }
 
 pub fn list_indexed_sessions(
@@ -381,6 +406,198 @@ mod tests {
     }
 
     #[test]
+    fn manifest_detects_copied_file_with_old_mtime() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = SearchFixture::new();
+
+        rebuild_index().expect("initial rebuild");
+        assert!(!has_index_changes().expect("unchanged manifest").changed);
+
+        let original = PathBuf::from(&fixture.source_path);
+        let copy = original.parent().unwrap().join("old-copied-session.jsonl");
+        let content = fs::read_to_string(&original)
+            .expect("read source session")
+            .replace("session-claude-1", "old-copied-session");
+        fs::write(&copy, content).expect("write copied session");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&copy)
+            .expect("open copied session");
+        let old_time =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+        file.set_times(std::fs::FileTimes::new().set_modified(old_time))
+            .expect("preserve old copied mtime");
+        drop(file);
+
+        assert!(has_index_changes().expect("copied file manifest").changed);
+        let refreshed = refresh_index().expect("refresh copied session");
+        assert_eq!(refreshed.added_sessions, 1);
+        let sessions = list_indexed_sessions(20, Some("claude")).expect("indexed claude sessions");
+        assert!(sessions
+            .iter()
+            .any(|session| session.session_id == "old-copied-session"));
+        assert!(!has_index_changes().expect("manifest after refresh").changed);
+    }
+
+    #[test]
+    fn codex_state_metadata_update_preserves_messages() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = SearchFixture::new();
+        fixture.write_codex_session_with_tooling("codex-state-session");
+        let home = PathBuf::from(&fixture.codex_sessions_path)
+            .parent()
+            .expect("codex home")
+            .to_path_buf();
+        let state_db = home.join("state_5.sqlite");
+        let connection = rusqlite::Connection::open(&state_db).expect("open codex state db");
+        connection
+            .execute_batch(
+                "CREATE TABLE threads (
+                    id TEXT PRIMARY KEY,
+                    rollout_path TEXT,
+                    cwd TEXT,
+                    title TEXT,
+                    name TEXT,
+                    tokens_used INTEGER,
+                    archived INTEGER,
+                    model TEXT,
+                    created_at_ms INTEGER,
+                    updated_at_ms INTEGER
+                 );
+                 INSERT INTO threads VALUES (
+                    'codex-state-session', NULL, '/work', 'Initial state title',
+                    'Initial state title', 321, 1, 'state-model', 1000, 2000
+                 );",
+            )
+            .expect("seed codex state db");
+        drop(connection);
+
+        rebuild_index().expect("initial rebuild");
+        let sessions = list_indexed_sessions(10, Some("codex")).expect("codex sessions");
+        let session = sessions
+            .iter()
+            .find(|session| session.session_id == "codex-state-session")
+            .expect("indexed codex session");
+        assert_eq!(session.title.as_deref(), Some("Initial state title"));
+        assert_eq!(session.tokens_used, Some(321));
+        assert!(session.archived);
+        let initial_messages =
+            get_indexed_session_messages("codex", &session.source_path).expect("initial messages");
+        assert_eq!(initial_messages.len(), 4);
+
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let connection = rusqlite::Connection::open(&state_db).expect("reopen codex state db");
+        connection
+            .execute(
+                "UPDATE threads SET name = 'Updated state title', tokens_used = 999, archived = 0 WHERE id = 'codex-state-session'",
+                [],
+            )
+            .expect("update codex state db");
+        drop(connection);
+
+        assert!(has_index_changes().expect("state db manifest").changed);
+        let refreshed = refresh_index().expect("metadata-only refresh");
+        assert_eq!(refreshed.updated_sessions, 1);
+        assert_eq!(refreshed.added_sessions, 0);
+        assert_eq!(refreshed.removed_sessions, 0);
+        assert!(refreshed.changed_sessions.iter().any(
+            |source| source.provider_id == "codex" && source.source_path == session.source_path
+        ));
+
+        let sessions = list_indexed_sessions(10, Some("codex")).expect("updated codex sessions");
+        let session = sessions
+            .iter()
+            .find(|session| session.session_id == "codex-state-session")
+            .expect("updated codex session");
+        assert_eq!(session.title.as_deref(), Some("Updated state title"));
+        assert_eq!(session.tokens_used, Some(999));
+        assert!(!session.archived);
+        let updated_messages =
+            get_indexed_session_messages("codex", &session.source_path).expect("updated messages");
+        assert_eq!(updated_messages.len(), initial_messages.len());
+        assert_eq!(updated_messages[0].content, initial_messages[0].content);
+    }
+
+    #[test]
+    fn opencode_part_change_updates_only_related_session_revision() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = SearchFixture::new();
+        let storage = PathBuf::from(&fixture.opencode_root_path);
+        let session_dir = storage.join("session/project");
+        fs::create_dir_all(&session_dir).expect("create opencode session dir");
+        let write_session = |id: &str, body: &str| {
+            let message_dir = storage.join("message").join(id);
+            let part_dir = storage.join("part").join(format!("{id}-m1"));
+            fs::create_dir_all(&message_dir).expect("create message dir");
+            fs::create_dir_all(&part_dir).expect("create part dir");
+            fs::write(
+                session_dir.join(format!("{id}.json")),
+                json!({
+                    "id": id,
+                    "title": format!("Title {id}"),
+                    "directory": "/work",
+                    "time": {"created": 1000, "updated": 2000}
+                })
+                .to_string(),
+            )
+            .expect("write opencode session");
+            fs::write(
+                message_dir.join("m1.json"),
+                json!({
+                    "id": format!("{id}-m1"),
+                    "role": "user",
+                    "time": {"created": 1000}
+                })
+                .to_string(),
+            )
+            .expect("write opencode message");
+            fs::write(
+                part_dir.join("p1.json"),
+                json!({"type": "text", "text": body}).to_string(),
+            )
+            .expect("write opencode part");
+        };
+        write_session("oc-one", "alpha body");
+        write_session("oc-two", "bravo body");
+
+        rebuild_index().expect("initial rebuild");
+        let sessions =
+            list_indexed_sessions(20, Some("opencode")).expect("indexed opencode sessions");
+        assert_eq!(sessions.len(), 2);
+        assert!(!has_index_changes().expect("unchanged parts").changed);
+
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        fs::write(
+            storage.join("part/oc-one-m1/p1.json"),
+            json!({"type": "text", "text": "updated alpha body with more bytes"}).to_string(),
+        )
+        .expect("update opencode part");
+        assert!(has_index_changes().expect("part manifest").changed);
+        let refreshed = refresh_index().expect("refresh after part update");
+        assert_eq!(refreshed.updated_sessions, 1);
+        assert_eq!(refreshed.added_sessions, 0);
+
+        let messages = get_indexed_session_messages(
+            "opencode",
+            &storage.join("message/oc-one").to_string_lossy(),
+        )
+        .expect("updated opencode messages");
+        assert_eq!(messages[0].content, "updated alpha body with more bytes");
+        let other = get_indexed_session_messages(
+            "opencode",
+            &storage.join("message/oc-two").to_string_lossy(),
+        )
+        .expect("other opencode messages");
+        assert_eq!(other[0].content, "bravo body");
+    }
+
+    #[test]
     fn refresh_updates_title_when_claude_sidecar_changes() {
         let _guard = env_lock()
             .lock()
@@ -572,7 +789,10 @@ mod tests {
         assert_eq!(PathBuf::from(reset.path), home);
         let _override = EnvGuard::set_many(&[("ACLIV_HERMES_DIR", store.to_str().unwrap())]);
         assert!(crate::paths::set_provider_path("hermes", home.to_str().unwrap()).is_err());
-        assert_eq!(crate::paths::get_provider_base_dir("hermes").unwrap(), store);
+        assert_eq!(
+            crate::paths::get_provider_base_dir("hermes").unwrap(),
+            store
+        );
     }
 
     #[test]
@@ -628,6 +848,126 @@ mod tests {
         assert_eq!(refresh_index().unwrap().updated_sessions, 1);
         assert_eq!(search("perseus").hits[0].source_path, *source);
         assert_eq!(search("magellan").total_count, 1);
+
+        team.execute(
+            "UPDATE messages SET content = 'phoenix' WHERE role = 'assistant'",
+            [],
+        )
+        .unwrap();
+        assert!(has_index_changes().unwrap().changed);
+        assert_eq!(refresh_index().unwrap().updated_sessions, 1);
+        assert_eq!(search("perseus").total_count, 0);
+        assert_eq!(search("phoenix").hits[0].source_path, *source);
+        assert!(!has_index_changes().unwrap().changed);
+    }
+
+    #[test]
+    fn refresh_restores_inherited_messages_after_parent_removal() {
+        let _guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let fixture = SearchFixture::new();
+        let dir = PathBuf::from(&fixture.claude_project_path);
+        let parent = "11111111-1111-4111-8111-111111111111";
+        let child = "22222222-2222-4222-8222-222222222222";
+        let row = |id: &str, uuid: &str| {
+            json!({
+                "type":"user", "uuid":uuid, "sessionId":id, "cwd":"/work",
+                "timestamp":"2026-11-01T00:00:00Z", "message":{"role":"user","content":uuid}
+            })
+        };
+        let original = dir.join(format!("{parent}.jsonl"));
+        let branch = dir.join(format!("{child}.jsonl"));
+        fs::write(&original, row(parent, "root").to_string()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(
+            &branch,
+            format!("{}\n{}", row(child, "root"), row(child, "own")),
+        )
+        .unwrap();
+        let first = || {
+            get_indexed_session_messages("claude", &branch.to_string_lossy())
+                .unwrap()
+                .remove(0)
+                .content
+        };
+        rebuild_index().unwrap();
+        assert_eq!(first(), "Inherited conversation history omitted");
+        fs::remove_file(original).unwrap();
+        refresh_index().unwrap();
+        assert_eq!(first(), "root");
+    }
+
+    #[test]
+    fn missing_root_preserves_omp_until_deletion_is_confirmed() {
+        let _guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let _fixture = SearchFixture::new();
+        let root = crate::paths::get_omp_sessions_dir();
+        let path = root.join("project/session.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r#"{"role":"user","content":"offline"}"#).unwrap();
+        rebuild_index().unwrap();
+        let offline = root.with_file_name("offline");
+        fs::rename(&root, &offline).unwrap();
+        let result = refresh_index().unwrap();
+        assert_eq!(result.removed_sessions, 0);
+        assert_eq!(result.error_sessions, 1);
+        assert_eq!(
+            get_indexed_session_messages("omp", &path.to_string_lossy()).unwrap()[0].content,
+            "offline"
+        );
+        assert!(has_index_changes().unwrap().changed);
+        fs::rename(offline, root).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(refresh_index().unwrap().removed_sessions, 1);
+    }
+
+    #[test]
+    fn gemini_refresh_skips_unstable_file_and_retries_parse_failure() {
+        let _guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let _fixture = SearchFixture::new();
+        let dir = crate::paths::get_gemini_tmp_dir().join("project/chats");
+        fs::create_dir_all(&dir).unwrap();
+        let write = |id: &str, text: &str| {
+            fs::write(
+                dir.join(format!("{id}.json")),
+                json!({
+                    "sessionId":id, "messages":[{"type":"user","content":text}]
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+        let first = |id: &str| {
+            get_indexed_session_messages(
+                "gemini",
+                &dir.join(format!("{id}.json")).to_string_lossy(),
+            )
+            .unwrap()
+            .remove(0)
+            .content
+        };
+        write("one", "before");
+        write("two", "original");
+        rebuild_index().unwrap();
+        write("one", "after");
+        write("two", "writing");
+        let path = dir.join("two.json");
+        let providers = ["gemini".to_owned()].into();
+        let deferred = [("gemini".to_owned(), [path.clone()].into())].into();
+        let result =
+            refresh_index_with_progress_scoped(Some(&providers), &deferred, |_| {}).unwrap();
+        assert_eq!(result.error_sessions, 0);
+        assert_eq!(first("one"), "after");
+        assert_eq!(first("two"), "original");
+        assert!(has_index_changes().unwrap().changed);
+        fs::write(path, "{").unwrap();
+        let result = refresh_index().unwrap();
+        assert_eq!(result.error_sessions, 1);
+        assert_eq!(first("two"), "original");
+        assert!(has_index_changes().unwrap().changed);
+        write("two", "complete");
+        refresh_index().unwrap();
+        assert_eq!(first("two"), "complete");
+        assert!(!has_index_changes().unwrap().changed);
     }
 
     #[test]

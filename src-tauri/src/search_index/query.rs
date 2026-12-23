@@ -60,7 +60,9 @@ pub fn list_sessions(
           sess.created_at,
           sess.last_active_at,
           sess.message_count,
-          sess.has_tool_use
+          sess.has_tool_use,
+          sess.archived,
+          sess.tokens_used
         FROM sessions sess
         JOIN sources src ON src.id = sess.source_id
         JOIN projects proj ON proj.id = sess.project_id
@@ -98,6 +100,8 @@ pub fn list_sessions(
                 last_active_at: row.get(11)?,
                 message_count: row.get(12)?,
                 has_tool_use: row.get::<_, bool>(13)?,
+                archived: row.get::<_, Option<bool>>(14)?.unwrap_or(false),
+                tokens_used: row.get(15)?,
             })
         })
         .map_err(|e| format!("Failed to execute indexed session query: {e}"))?;
@@ -166,7 +170,9 @@ pub fn list_sessions_page(
           sess.created_at,
           sess.last_active_at,
           sess.message_count,
-          sess.has_tool_use
+          sess.has_tool_use,
+          sess.archived,
+          sess.tokens_used
         FROM sessions sess
         JOIN sources src ON src.id = sess.source_id
         JOIN projects proj ON proj.id = sess.project_id
@@ -200,6 +206,8 @@ pub fn list_sessions_page(
                 last_active_at: row.get(11)?,
                 message_count: row.get(12)?,
                 has_tool_use: row.get::<_, bool>(13)?,
+                archived: row.get::<_, Option<bool>>(14)?.unwrap_or(false),
+                tokens_used: row.get(15)?,
             })
         })
         .map_err(|e| format!("Failed to execute paged indexed session query: {e}"))?;
@@ -289,7 +297,9 @@ pub fn list_sessions_by_source_paths(
           sess.created_at,
           sess.last_active_at,
           sess.message_count,
-          sess.has_tool_use
+          sess.has_tool_use,
+          sess.archived,
+          sess.tokens_used
         FROM sessions sess
         JOIN sources src ON src.id = sess.source_id
         JOIN projects proj ON proj.id = sess.project_id
@@ -324,6 +334,8 @@ pub fn list_sessions_by_source_paths(
                 last_active_at: row.get(11)?,
                 message_count: row.get(12)?,
                 has_tool_use: row.get::<_, bool>(13)?,
+                archived: row.get::<_, Option<bool>>(14)?.unwrap_or(false),
+                tokens_used: row.get(15)?,
             })
         })
         .map_err(|e| format!("Failed to execute indexed source-path query: {e}"))?;

@@ -1,7 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
@@ -10,14 +11,14 @@ use crate::paths::get_dsh_sessions_dir;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
-    extract_text, log_scan_error, normalize_title_candidate, parse_timestamp_to_ms, path_basename,
-    truncate_summary,
+    cached_metadata, extract_text, file_signature, log_scan_error, normalize_title_candidate,
+    parse_timestamp_to_ms, path_basename, truncate_summary, FileSignature,
 };
 
 const PROVIDER_ID: &str = "dsh";
 const RESUME_COMMAND: &str = "npx @deepseek-ai/dsh web";
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct ParsedSession {
     session_id: Option<String>,
     cwd: Option<String>,
@@ -36,12 +37,18 @@ struct ParsedSession {
     messages: Vec<SessionMessage>,
 }
 
-pub fn scan_sessions() -> Vec<SessionMeta> {
+pub(crate) fn scan_sessions(deferred: &HashSet<PathBuf>) -> Vec<SessionMeta> {
     let root = get_dsh_sessions_dir();
     let mut logs = Vec::new();
     collect_session_logs(&root, &mut logs);
     logs.into_iter()
-        .filter_map(|path| parse_session(&path).ok())
+        .filter(|path| !deferred.contains(path))
+        .filter_map(|path| {
+            let signature = file_signature(&path)?;
+            cached_metadata(PROVIDER_ID, &path, signature, 0, || {
+                parse_session(&path).ok()
+            })
+        })
         .collect()
 }
 
@@ -158,10 +165,39 @@ fn parse_session(path: &Path) -> Result<SessionMeta, String> {
             .and_then(log_generation)
             .and_then(|(generation, _)| u8::try_from(generation).ok())
             .unwrap_or(0),
+        scan_stats: true,
+        source_revision: None,
     })
 }
 
+static PARSED_SESSION_CACHE: LazyLock<Mutex<HashMap<PathBuf, (FileSignature, ParsedSession)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+const PARSED_SESSION_CACHE_LIMIT: usize = 64;
+
 fn parse_dsh_log(path: &Path) -> Result<ParsedSession, String> {
+    let Some(signature) = file_signature(path) else {
+        return parse_dsh_log_uncached(path);
+    };
+    if let Ok(cache) = PARSED_SESSION_CACHE.lock() {
+        if let Some((cached_signature, parsed)) = cache.get(path) {
+            if *cached_signature == signature {
+                return Ok(parsed.clone());
+            }
+        }
+    }
+    let parsed = parse_dsh_log_uncached(path)?;
+    if let Ok(mut cache) = PARSED_SESSION_CACHE.lock() {
+        if cache.len() >= PARSED_SESSION_CACHE_LIMIT {
+            if let Some(key) = cache.keys().next().cloned() {
+                cache.remove(&key);
+            }
+        }
+        cache.insert(path.to_path_buf(), (signature, parsed.clone()));
+    }
+    Ok(parsed)
+}
+
+fn parse_dsh_log_uncached(path: &Path) -> Result<ParsedSession, String> {
     let mut parsed = ParsedSession::default();
     let reader = open_log(path)?;
     let mut tool_names = HashMap::<String, String>::new();
@@ -498,8 +534,24 @@ fn collect_session_logs(root: &Path, logs: &mut Vec<PathBuf>) {
     }
 }
 
+static SELECTED_LOG_CACHE: LazyLock<Mutex<HashMap<PathBuf, (u128, Option<PathBuf>)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 fn select_session_log(session_dir: &Path) -> Option<PathBuf> {
-    fs::read_dir(session_dir)
+    let directory_stamp = fs::metadata(session_dir)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    if let Ok(cache) = SELECTED_LOG_CACHE.lock() {
+        if let Some((stamp, selected)) = cache.get(session_dir) {
+            if *stamp == directory_stamp {
+                return selected.clone();
+            }
+        }
+    }
+    let selected = fs::read_dir(session_dir)
         .ok()?
         .flatten()
         .filter_map(|entry| {
@@ -509,7 +561,14 @@ fn select_session_log(session_dir: &Path) -> Option<PathBuf> {
             Some(((generation, modified, compressed), path))
         })
         .max_by_key(|(rank, _)| *rank)
-        .map(|(_, path)| path)
+        .map(|(_, path)| path);
+    if let Ok(mut cache) = SELECTED_LOG_CACHE.lock() {
+        cache.insert(
+            session_dir.to_path_buf(),
+            (directory_stamp, selected.clone()),
+        );
+    }
+    selected
 }
 
 fn log_generation(name: &str) -> Option<(u32, bool)> {

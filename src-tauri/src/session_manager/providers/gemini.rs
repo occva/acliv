@@ -1,19 +1,23 @@
-use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 
 use super::utils::{
-    extract_text, log_scan_error, normalize_title_candidate, parse_timestamp_to_ms,
+    cached_metadata, context_signature, extract_text, file_signature, log_scan_error,
+    normalize_title_candidate, parse_timestamp_to_ms, FileSignature,
 };
 use crate::paths::get_gemini_tmp_dir;
 use crate::session_manager::{SessionMessage, SessionMeta};
 const PROVIDER_ID: &str = "gemini";
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct GeminiParse {
     session_id: Option<String>,
     summary: Option<String>,
@@ -24,21 +28,27 @@ struct GeminiParse {
     messages: Vec<SessionMessage>,
 }
 
-pub fn scan_sessions() -> Vec<SessionMeta> {
+pub(crate) fn scan_sessions(deferred: &HashSet<PathBuf>) -> (Vec<SessionMeta>, bool) {
     let tmp_dir = get_gemini_tmp_dir();
     if !tmp_dir.exists() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let projects = load_project_map(&tmp_dir);
+    let projects_path = tmp_dir
+        .parent()
+        .map(|parent| parent.join("projects.json"))
+        .unwrap_or_else(|| PathBuf::from("projects.json"));
+    let projects_context = context_signature(&[projects_path]);
     let project_dirs = match std::fs::read_dir(&tmp_dir) {
         Ok(entries) => entries,
         Err(err) => {
             log_scan_error(PROVIDER_ID, &tmp_dir, &err);
-            return Vec::new();
+            return (Vec::new(), true);
         }
     };
 
     let mut sessions = Vec::new();
+    let mut failed = false;
     for entry in project_dirs.flatten() {
         let chats_dir = entry.path().join("chats");
         let Ok(chat_files) = std::fs::read_dir(&chats_dir) else {
@@ -47,7 +57,7 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
         for file_entry in chat_files.flatten() {
             let path = file_entry.path();
             let extension = path.extension().and_then(|value| value.to_str());
-            if !matches!(extension, Some("json" | "jsonl")) {
+            if deferred.contains(&path) || !matches!(extension, Some("json" | "jsonl")) {
                 continue;
             }
             let cwd = entry
@@ -55,12 +65,26 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
                 .to_str()
                 .and_then(|slug| projects.get(slug))
                 .cloned();
-            if let Some(meta) = parse_session_with_cwd(&path, cwd) {
+            let Some(signature) = file_signature(&path) else {
+                failed = true;
+                continue;
+            };
+            let mut hasher = DefaultHasher::new();
+            projects_context.hash(&mut hasher);
+            cwd.hash(&mut hasher);
+            let context = hasher.finish();
+            if let Some(meta) = cached_metadata(PROVIDER_ID, &path, signature, context, || {
+                let mut meta = parse_session_with_cwd(&path, cwd)?;
+                meta.source_revision = Some(signature.revision.to_string());
+                Some(meta)
+            }) {
                 sessions.push(meta);
+            } else {
+                failed = true;
             }
         }
     }
-    sessions
+    (sessions, failed)
 }
 
 pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
@@ -89,7 +113,34 @@ pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<boo
     Ok(true)
 }
 
+static PARSED_SESSION_CACHE: LazyLock<Mutex<HashMap<PathBuf, (FileSignature, GeminiParse)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+const PARSED_SESSION_CACHE_LIMIT: usize = 64;
+
 fn parse_gemini(path: &Path) -> Result<GeminiParse, String> {
+    let Some(signature) = file_signature(path) else {
+        return parse_gemini_uncached(path);
+    };
+    if let Ok(cache) = PARSED_SESSION_CACHE.lock() {
+        if let Some((cached_signature, parsed)) = cache.get(path) {
+            if *cached_signature == signature {
+                return Ok(parsed.clone());
+            }
+        }
+    }
+    let parsed = parse_gemini_uncached(path)?;
+    if let Ok(mut cache) = PARSED_SESSION_CACHE.lock() {
+        if cache.len() >= PARSED_SESSION_CACHE_LIMIT {
+            if let Some(key) = cache.keys().next().cloned() {
+                cache.remove(&key);
+            }
+        }
+        cache.insert(path.to_path_buf(), (signature, parsed.clone()));
+    }
+    Ok(parsed)
+}
+
+fn parse_gemini_uncached(path: &Path) -> Result<GeminiParse, String> {
     if path.extension().and_then(|value| value.to_str()) == Some("json") {
         return parse_legacy_json(path);
     }
@@ -248,27 +299,47 @@ fn parse_session_with_cwd(path: &Path, cwd: Option<String>) -> Option<SessionMet
         } else {
             0
         },
+        scan_stats: true,
+        source_revision: None,
     })
 }
 
+static PROJECT_MAP_CACHE: LazyLock<
+    Mutex<HashMap<PathBuf, (Option<FileSignature>, HashMap<String, String>)>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
 fn load_project_map(tmp_dir: &Path) -> HashMap<String, String> {
     let path = tmp_dir.parent().unwrap_or(tmp_dir).join("projects.json");
-    let Ok(data) = std::fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&data) else {
-        return HashMap::new();
-    };
-    value
-        .get("projects")
-        .and_then(Value::as_object)
-        .map(|projects| {
-            projects
-                .iter()
-                .filter_map(|(path, slug)| Some((slug.as_str()?.to_string(), path.clone())))
-                .collect()
-        })
-        .unwrap_or_default()
+    let signature = file_signature(&path);
+    if let Ok(cache) = PROJECT_MAP_CACHE.lock() {
+        if let Some((cached_signature, projects)) = cache.get(&path) {
+            if *cached_signature == signature {
+                return projects.clone();
+            }
+        }
+    }
+    let projects = (|| {
+        let Ok(data) = std::fs::read_to_string(&path) else {
+            return HashMap::new();
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&data) else {
+            return HashMap::new();
+        };
+        value
+            .get("projects")
+            .and_then(Value::as_object)
+            .map(|projects| {
+                projects
+                    .iter()
+                    .filter_map(|(path, slug)| Some((slug.as_str()?.to_string(), path.clone())))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })();
+    if let Ok(mut cache) = PROJECT_MAP_CACHE.lock() {
+        cache.insert(path, (signature, projects.clone()));
+    }
+    projects
 }
 
 #[cfg(test)]

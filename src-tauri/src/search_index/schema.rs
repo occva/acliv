@@ -42,8 +42,17 @@ pub fn run_migrations(connection: &Connection) -> Result<(), String> {
               resume_command      TEXT,
               raw_mtime           INTEGER,
               raw_size            INTEGER,
+              archived            INTEGER NOT NULL DEFAULT 0,
+              tokens_used         INTEGER,
+              source_revision     TEXT,
               indexed_at          TEXT NOT NULL DEFAULT (datetime('now')),
               UNIQUE(source_id, source_path)
+            );
+
+            CREATE TABLE IF NOT EXISTS source_manifests (
+              provider_id TEXT PRIMARY KEY,
+              fingerprint TEXT NOT NULL,
+              updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
             CREATE INDEX IF NOT EXISTS idx_sessions_project      ON sessions(project_id);
@@ -129,6 +138,24 @@ pub fn run_migrations(connection: &Connection) -> Result<(), String> {
         "sessions",
         "resume_command",
         "ALTER TABLE sessions ADD COLUMN resume_command TEXT",
+    )?;
+    ensure_column(
+        connection,
+        "sessions",
+        "archived",
+        "ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        connection,
+        "sessions",
+        "tokens_used",
+        "ALTER TABLE sessions ADD COLUMN tokens_used INTEGER",
+    )?;
+    ensure_column(
+        connection,
+        "sessions",
+        "source_revision",
+        "ALTER TABLE sessions ADD COLUMN source_revision TEXT",
     )?;
     ensure_column(
         connection,

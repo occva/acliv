@@ -2,17 +2,19 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde_json::Value;
 
 use crate::paths::get_openclaw_agents_dir;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
-    extract_text, log_scan_error, normalize_title_candidate, parse_timestamp_to_ms, path_basename,
-    sqlite_source_state, truncate_summary,
+    cached_metadata, extract_text, file_signature, log_scan_error, normalize_title_candidate,
+    open_readonly_sqlite, parse_timestamp_to_ms, path_basename, sqlite_source_state,
+    truncate_summary, FileSignature, ReadonlyDatabase,
 };
 
 const PROVIDER_ID: &str = "openclaw";
@@ -28,9 +30,10 @@ struct DbRow {
     created_at: Option<i64>,
     updated_at: Option<i64>,
     event_count: i64,
+    content_hash: i64,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct ClawParse {
     session_id: Option<String>,
     cwd: Option<String>,
@@ -76,7 +79,12 @@ pub fn scan_sessions() -> Result<Vec<SessionMeta>, String> {
                 continue;
             };
             if is_legacy_transcript(name) {
-                if let Some(meta) = parse_session(&path) {
+                let Some(signature) = file_signature(&path) else {
+                    continue;
+                };
+                if let Some(meta) =
+                    cached_metadata(PROVIDER_ID, &path, signature, 0, || parse_session(&path))
+                {
                     sessions.push(meta);
                 }
             }
@@ -86,12 +94,43 @@ pub fn scan_sessions() -> Result<Vec<SessionMeta>, String> {
 }
 
 pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
-    let entries = if let Some((database, session_id)) = split_virtual_source(path) {
-        read_database_entries(&database, &session_id)?
-    } else {
-        read_jsonl_entries(path)?
+    if let Some((database, session_id)) = split_virtual_source(path) {
+        let entries = read_database_entries(&database, &session_id)?;
+        return Ok(render_entries(linearize(entries)).messages);
+    }
+    Ok(parse_legacy_transcript(path)?.messages)
+}
+
+static LEGACY_PARSE_CACHE: LazyLock<Mutex<HashMap<PathBuf, (FileSignature, ClawParse)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+const LEGACY_PARSE_CACHE_LIMIT: usize = 64;
+
+fn parse_legacy_transcript(path: &Path) -> Result<ClawParse, String> {
+    let Some(signature) = file_signature(path) else {
+        return parse_legacy_transcript_uncached(path);
     };
-    Ok(render_entries(linearize(entries)).messages)
+    if let Ok(cache) = LEGACY_PARSE_CACHE.lock() {
+        if let Some((cached_signature, parsed)) = cache.get(path) {
+            if *cached_signature == signature {
+                return Ok(parsed.clone());
+            }
+        }
+    }
+    let parsed = parse_legacy_transcript_uncached(path)?;
+    if let Ok(mut cache) = LEGACY_PARSE_CACHE.lock() {
+        if cache.len() >= LEGACY_PARSE_CACHE_LIMIT {
+            if let Some(key) = cache.keys().next().cloned() {
+                cache.remove(&key);
+            }
+        }
+        cache.insert(path.to_path_buf(), (signature, parsed.clone()));
+    }
+    Ok(parsed)
+}
+
+fn parse_legacy_transcript_uncached(path: &Path) -> Result<ClawParse, String> {
+    let entries = read_jsonl_entries(path)?;
+    Ok(render_entries(linearize(entries)))
 }
 
 pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<bool, String> {
@@ -125,8 +164,8 @@ pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<boo
 }
 
 fn scan_database(path: &Path) -> Result<Vec<SessionMeta>, String> {
-    let connection = open_database(path)?;
-    let rows = query_database_rows(&connection)?;
+    let database = open_database(path)?;
+    let rows = query_database_rows(&database.connection)?;
     let (database_mtime, database_size) = sqlite_source_state(path);
     Ok(rows
         .into_iter()
@@ -155,26 +194,30 @@ fn scan_database(path: &Path) -> Result<Vec<SessionMeta>, String> {
                 source_mtime: database_mtime,
                 source_size: database_size,
                 source_rank: 2,
+                scan_stats: true,
+                source_revision: Some(format!(
+                    "{}:{}:{}",
+                    row.updated_at.unwrap_or(0),
+                    row.event_count,
+                    row.content_hash
+                )),
             }
         })
         .collect())
 }
 
-fn open_database(path: &Path) -> Result<Connection, String> {
-    Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|e| format!("Failed to open OpenClaw database {}: {e}", path.display()))
+fn open_database(path: &Path) -> Result<ReadonlyDatabase, String> {
+    open_readonly_sqlite(path, "OpenClaw")
 }
 
 fn query_database_rows(connection: &Connection) -> Result<Vec<DbRow>, String> {
+    super::utils::register_transcript_hash(connection).map_err(|e| e.to_string())?;
     let mut statement = connection
         .prepare(
             "SELECT w.session_id, w.spawned_by, w.created_at, w.updated_at,
                     w.transcript_updated_at, w.started_at, w.model, w.display_name,
                     n.label, n.display_name, n.entry_json,
-                    COUNT(e.seq), COALESCE(SUM(LENGTH(e.event_json)), 0),
+                    COUNT(e.seq), transcript_hash(e.seq, e.event_json),
                     COALESCE(MAX(e.created_at), 0), w.parent_session_key
              FROM session_windows w
              LEFT JOIN session_nodes n ON n.session_key = w.session_key
@@ -245,6 +288,7 @@ fn query_database_rows(connection: &Connection) -> Result<Vec<DbRow>, String> {
                 created_at,
                 updated_at,
                 event_count: row.get(11)?,
+                content_hash: row.get(12)?,
             })
         })
         .map_err(|e| format!("Failed to query OpenClaw sessions: {e}"))?;
@@ -252,7 +296,8 @@ fn query_database_rows(connection: &Connection) -> Result<Vec<DbRow>, String> {
 }
 
 fn read_database_entries(database: &Path, session_id: &str) -> Result<Vec<Value>, String> {
-    let connection = open_database(database)?;
+    let database = open_database(database)?;
+    let connection = &database.connection;
     let mut statement = connection
         .prepare("SELECT seq, event_json FROM transcript_events WHERE session_id = ?1 ORDER BY seq")
         .map_err(|e| format!("Failed to prepare OpenClaw transcript query: {e}"))?;
@@ -539,7 +584,7 @@ fn render_entries(entries: Vec<Value>) -> ClawParse {
 }
 
 fn parse_session(path: &Path) -> Option<SessionMeta> {
-    let parsed = render_entries(linearize(read_jsonl_entries(path).ok()?));
+    let parsed = parse_legacy_transcript(path).ok()?;
     let session_id = parsed
         .session_id
         .or_else(|| path.file_stem()?.to_str().map(str::to_string))?;
@@ -585,6 +630,8 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
         source_mtime,
         source_size,
         source_rank: 1,
+        scan_stats: true,
+        source_revision: None,
     })
 }
 
@@ -727,6 +774,13 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].title.as_deref(), Some("Claw title"));
         assert_eq!(sessions[0].tokens_used, Some(99));
+        Connection::open(&database).unwrap().execute(
+            "UPDATE transcript_events SET event_json = replace(event_json, 'hello', 'aloha') WHERE seq = 1", [],
+        ).unwrap();
+        assert_ne!(
+            sessions[0].source_revision,
+            scan_database(&database).unwrap()[0].source_revision
+        );
         let messages = load_messages(Path::new(&virtual_source(&database, "claw-1")))
             .expect("load db transcript");
         assert_eq!(

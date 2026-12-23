@@ -1,15 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde_json::Value;
 
 use crate::paths::get_opencode_storage_dir;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
-    log_scan_error, normalize_title_candidate, parse_timestamp_to_ms, path_basename,
-    sqlite_source_state, truncate_summary,
+    log_scan_error, normalize_title_candidate, open_readonly_sqlite, parse_timestamp_to_ms,
+    path_basename, sqlite_source_state, truncate_summary, ReadonlyDatabase,
 };
 
 const PROVIDER_ID: &str = "opencode";
@@ -75,8 +75,9 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
 }
 
 fn scan_database(path: &Path, source_rank: u8) -> Result<Vec<SessionMeta>, String> {
-    let connection = open_database(path)?;
-    let rows = query_database_sessions(&connection)?;
+    let database = open_database(path)?;
+    let rows = query_database_sessions(&database.connection)?;
+    let revisions = database_message_revisions(&database.connection)?;
     let (source_mtime, source_size) = sqlite_source_state(path);
 
     Ok(rows
@@ -113,17 +114,22 @@ fn scan_database(path: &Path, source_rank: u8) -> Result<Vec<SessionMeta>, Strin
                 source_mtime,
                 source_size,
                 source_rank,
+                scan_stats: true,
+                source_revision: Some(format!(
+                    "{}:{}",
+                    row.updated_at.unwrap_or(0),
+                    revisions
+                        .get(&session_id)
+                        .map(String::as_str)
+                        .unwrap_or("0:0")
+                )),
             }
         })
         .collect())
 }
 
-fn open_database(path: &Path) -> Result<Connection, String> {
-    Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|e| format!("Failed to open OpenCode database {}: {e}", path.display()))
+fn open_database(path: &Path) -> Result<ReadonlyDatabase, String> {
+    open_readonly_sqlite(path, "OpenCode")
 }
 
 fn table_exists(connection: &Connection, table: &str) -> Result<bool, String> {
@@ -223,6 +229,88 @@ fn split_virtual_source(path: &Path) -> Option<(PathBuf, String)> {
     (database.is_file() && !session_id.is_empty()).then(|| (database, session_id.to_string()))
 }
 
+fn database_message_revisions(connection: &Connection) -> Result<HashMap<String, String>, String> {
+    super::utils::register_transcript_hash(connection).map_err(|e| e.to_string())?;
+    let mut revisions = HashMap::new();
+    if table_exists(connection, "session_message")? {
+        let mut statement = connection
+            .prepare(
+                "SELECT session_id, COUNT(*), transcript_hash(seq, type, data), MAX(seq)
+                 FROM session_message GROUP BY session_id HAVING MAX(type IN ('user','assistant'))",
+            )
+            .map_err(|e| format!("Failed to prepare OpenCode v2 revision query: {e}"))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    format!(
+                        "v2:{}:{}:{}",
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?
+                    ),
+                ))
+            })
+            .map_err(|e| format!("Failed to query OpenCode v2 revisions: {e}"))?;
+        for row in rows {
+            let (session_id, revision) =
+                row.map_err(|e| format!("Failed to read OpenCode v2 revision: {e}"))?;
+            revisions.insert(session_id, revision);
+        }
+    }
+    if table_exists(connection, "message")? {
+        let mut messages = HashMap::new();
+        let mut statement = connection
+            .prepare(
+                "SELECT session_id, COUNT(*), transcript_hash(id, time_created, data)
+                 FROM message GROUP BY session_id",
+            )
+            .map_err(|e| format!("Failed to prepare OpenCode message revision query: {e}"))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (row.get::<_, i64>(1)?, row.get::<_, i64>(2)?),
+                ))
+            })
+            .map_err(|e| format!("Failed to query OpenCode message revisions: {e}"))?;
+        for row in rows {
+            let (session_id, counts) =
+                row.map_err(|e| format!("Failed to read OpenCode message revision: {e}"))?;
+            messages.insert(session_id, counts);
+        }
+        let mut parts = HashMap::new();
+        if table_exists(connection, "part")? {
+            let mut statement = connection
+                .prepare(
+                    "SELECT session_id, COUNT(*), transcript_hash(id, message_id, data)
+                     FROM part GROUP BY session_id",
+                )
+                .map_err(|e| format!("Failed to prepare OpenCode part revision query: {e}"))?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        (row.get::<_, i64>(1)?, row.get::<_, i64>(2)?),
+                    ))
+                })
+                .map_err(|e| format!("Failed to query OpenCode part revisions: {e}"))?;
+            for row in rows {
+                let (session_id, counts) =
+                    row.map_err(|e| format!("Failed to read OpenCode part revision: {e}"))?;
+                parts.insert(session_id, counts);
+            }
+        }
+        for (session_id, (message_count, message_hash)) in messages {
+            let (part_count, part_hash) = parts.get(&session_id).copied().unwrap_or((0, 0));
+            revisions.entry(session_id).or_insert_with(|| {
+                format!("v1:{message_count}:{message_hash}:{part_count}:{part_hash}")
+            });
+        }
+    }
+    Ok(revisions)
+}
+
 fn parse_model_id(value: &str) -> Option<String> {
     serde_json::from_str::<Value>(value)
         .ok()
@@ -234,8 +322,9 @@ fn load_database_messages(
     database: &Path,
     session_id: &str,
 ) -> Result<Vec<SessionMessage>, String> {
-    let connection = open_database(database)?;
-    let use_v2 = table_exists(&connection, "session_message")?
+    let database = open_database(database)?;
+    let connection = &database.connection;
+    let use_v2 = table_exists(connection, "session_message")?
         && connection
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM session_message WHERE session_id = ?1 AND type IN ('user', 'assistant'))",
@@ -244,9 +333,9 @@ fn load_database_messages(
             )
             .map_err(|e| format!("Failed to inspect OpenCode 2 messages: {e}"))?;
     if use_v2 {
-        parse_v2_messages(&connection, session_id)
+        parse_v2_messages(connection, session_id)
     } else {
-        parse_v1_messages(&connection, session_id)
+        parse_v1_messages(connection, session_id)
     }
 }
 
@@ -778,6 +867,8 @@ fn parse_session(storage: &Path, path: &Path) -> Option<SessionMeta> {
     // Build source_path = message directory for this session
     let msg_dir = storage.join("message").join(&session_id);
     let source_path = msg_dir.to_string_lossy().to_string();
+    let (source_mtime, source_size, source_revision) =
+        legacy_storage_state(storage, path, &session_id);
 
     // Skip expensive I/O if title already available from session JSON
     let summary = if has_title {
@@ -805,10 +896,90 @@ fn parse_session(storage: &Path, path: &Path) -> Option<SessionMeta> {
         tokens_used: None,
         parent_session_id: None,
         unknown_records: 0,
-        source_mtime: None,
-        source_size: None,
+        source_mtime,
+        source_size,
         source_rank: 0,
+        scan_stats: true,
+        source_revision,
     })
+}
+
+fn legacy_storage_state(
+    storage: &Path,
+    session_file: &Path,
+    session_id: &str,
+) -> (Option<i64>, Option<i64>, Option<String>) {
+    let mut latest_mtime = None;
+    let mut total_size = 0_i64;
+    let mut file_count = 0_i64;
+    let mut add_tree = |root: &Path| {
+        let mut files = Vec::new();
+        collect_all_files(root, &mut files);
+        for file in files {
+            let Ok(metadata) = std::fs::metadata(&file) else {
+                continue;
+            };
+            if let Some(mtime) = metadata
+                .modified()
+                .ok()
+                .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|value| i64::try_from(value.as_millis()).ok())
+            {
+                latest_mtime = Some(latest_mtime.map_or(mtime, |current: i64| current.max(mtime)));
+            }
+            if let Ok(size) = i64::try_from(metadata.len()) {
+                total_size = total_size.saturating_add(size);
+                file_count = file_count.saturating_add(1);
+            }
+        }
+    };
+    add_tree(session_file);
+    let message_dir = storage.join("message").join(session_id);
+    add_tree(&message_dir);
+    let mut message_files = Vec::new();
+    collect_json_files(&message_dir, &mut message_files);
+    for message_file in message_files {
+        let Ok(data) = std::fs::read_to_string(&message_file) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&data) else {
+            continue;
+        };
+        if let Some(message_id) = value.get("id").and_then(Value::as_str) {
+            add_tree(&storage.join("part").join(message_id));
+        }
+    }
+    if file_count == 0 {
+        return (None, None, None);
+    }
+    let revision = format!(
+        "{}:{}:{}",
+        latest_mtime.unwrap_or(0),
+        total_size,
+        file_count
+    );
+    (latest_mtime, Some(total_size), Some(revision))
+}
+
+fn collect_all_files(root: &Path, files: &mut Vec<PathBuf>) {
+    if root.is_file() {
+        files.push(root.to_path_buf());
+        return;
+    }
+    if !root.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_all_files(&path, files);
+        } else if path.is_file() {
+            files.push(path);
+        }
+    }
 }
 
 /// Read the first user message's first text part to use as summary.
@@ -1024,6 +1195,21 @@ mod tests {
         let v2 = load_database_messages(&database, "v2").expect("load v2");
         assert!(v2.iter().any(|message| message.kind == "thinking"));
         assert!(v2.iter().any(|message| message.content == "current answer"));
+        Connection::open(&database)
+            .unwrap()
+            .execute_batch(
+                "UPDATE part SET data = replace(data, 'legacy', 'edited');
+             UPDATE session_message SET data = replace(data, 'answer', 'update');",
+            )
+            .unwrap();
+        let edited = scan_database(&database, 1).unwrap();
+        for old in &sessions {
+            let new = edited
+                .iter()
+                .find(|s| s.session_id == old.session_id)
+                .unwrap();
+            assert_ne!(old.source_revision, new.source_revision);
+        }
         assert_eq!(
             v2.iter()
                 .filter(|message| message.content == "current request")

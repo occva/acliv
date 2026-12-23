@@ -206,6 +206,8 @@ export interface IndexedSession {
     lastActiveAt?: number;
     messageCount: number;
     hasToolUse: boolean;
+    archived?: boolean;
+    tokensUsed?: number | null;
 }
 
 export interface IndexedProjectOption {
