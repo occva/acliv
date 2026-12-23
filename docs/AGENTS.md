@@ -10,7 +10,7 @@ This project is a Tauri desktop app with a Svelte frontend and a Rust backend.
 - `cmd.rs` contains `#[tauri::command]` entry points.
 - `paths.rs` resolves provider data paths.
 - `session_manager/` contains provider adapters (`claude`, `codex`, `gemini`, `openclaw`, `opencode`, `pi`).
-- `docs/`: architecture and migration notes.
+- `docs/`: categorized product, development, extension, research, testing, and release notes; see `docs/readme.md`.
 
 ## Build, Test, and Development Commands
 Run from repository root:

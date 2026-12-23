@@ -64,7 +64,7 @@ sudo grep '^ACLIV_WEB_PASSWORD=' /opt/acliv/deploy/.env
 
 服务直接监听 `17860`，登录和会话内容通过明文 HTTP 传输。
 
-用 `docker logs -f acliv` 查看日志，`docker restart acliv` 重启。升级保留密码、配置和数据卷。详见 [Web 部署与管理](docs/LINUX_DEPLOY_OPTIMIZATION_PLAN.md)。
+用 `docker logs -f acliv` 查看日志，`docker restart acliv` 重启。升级保留密码、配置和数据卷。详见 [Web 部署与管理](docs/extensions/linux-deploy-optimization-plan.md)。
 
 ## 项目结构
 

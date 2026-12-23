@@ -1,6 +1,6 @@
 # Provider 刷新性能与一致性测试报告
 
-测试日期为 2026-12-23，适用于 acliv 1.0.26 的本次 Provider 改动。设计背景见 [现有 Provider 优化方案](PROVIDER_OPTIMIZATION_PLAN.md)。
+测试日期为 2026-12-23，适用于 acliv 1.0.26 的本次 Provider 改动。设计背景见 [现有 Provider 优化方案](../../development/provider-optimization-plan.md)。
 
 ## 1. 结论
 

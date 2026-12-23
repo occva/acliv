@@ -1,6 +1,6 @@
 # 现有 Provider 优化方案
 
-本文记录优化前的设计。下文的“当前实现”和代码行号均以 `b86ea1c` 为基线。实施后的性能、回归用例和已知限制见 [Provider 刷新性能与一致性测试报告](PROVIDER_OPTIMIZATION_TEST_REPORT.md)。
+本文记录优化前的设计。下文的“当前实现”和代码行号均以 `b86ea1c` 为基线。实施后的性能、回归用例和已知限制见 [Provider 刷新性能与一致性测试报告](../testing/2026-12-23/provider-optimization-test-report.md)。
 
 本次只解决两个问题：**会话有变化时尽快显示，没变化的会话尽量不再解析。**
 

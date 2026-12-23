@@ -92,7 +92,7 @@
 
 ## 5. 本地文件边界
 
-按当前配置解析路径，支持自定义目录。Web 端沿用服务器权限和鉴权，默认 Docker 部署以[只读方式挂载来源](LINUX_DEPLOY_OPTIMIZATION_PLAN.md)，仅允许清理可写的 ACLIV 数据库。后端必须拒绝越权的文件删除请求。
+按当前配置解析路径，支持自定义目录。Web 端沿用服务器权限和鉴权，默认 Docker 部署以[只读方式挂载来源](../extensions/linux-deploy-optimization-plan.md)，仅允许清理可写的 ACLIV 数据库。后端必须拒绝越权的文件删除请求。
 
 | 来源 | 允许处理的本地内容 | 保护范围 |
 | --- | --- | --- |
