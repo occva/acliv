@@ -412,6 +412,7 @@ html[data-runtime="desktop"][data-platform="macos"] .message-content {
     line-height: 1.6;
     color: var(--foreground);
     font-size: 15px;
+    overflow-wrap: anywhere;
 }
 }
 
@@ -533,7 +534,6 @@ html[data-runtime="desktop"][data-platform="macos"] .message-content {
     min-width: 112px;
     padding: 10px 14px;
     vertical-align: top;
-    overflow-wrap: anywhere;
 }
 
 .message-content .markdown-table-wrapper th {

@@ -139,6 +139,9 @@
   const DETAIL_PROGRESS_HOVER_OPEN_MS = 180;
   const DETAIL_PROGRESS_HOVER_CLOSE_MS = 120;
   const SOURCE_STORAGE_KEY = 'source';
+  const PANE_LAYOUT_STORAGE_KEY = 'acliv:pane-layout';
+  const paneLayouts = ['comfortable', 'compact'] as const;
+  type PaneLayout = typeof paneLayouts[number];
   const PROJECT_LIST_PATH_MODE_STORAGE_KEY = 'acliv:project-list-path-mode';
   const SESSION_ID_VISIBILITY_STORAGE_KEY = 'acliv:show-session-ids';
   const PROCESS_DETAILS_STORAGE_KEY = 'acliv:show-process-details';
@@ -434,10 +437,12 @@
   let visibleMessageTimestamps = $state<Record<string, boolean>>({});
   let previewFirstConversationHover = $state(false);
   let hideFunctionCalls = $state(false);
-  const initialShowProcessDetails = localStorage.getItem(PROCESS_DETAILS_STORAGE_KEY) !== 'hidden';
+  const initialShowProcessDetails = localStorage.getItem(PROCESS_DETAILS_STORAGE_KEY) === 'shown';
   let showProcessDetails = $state(initialShowProcessDetails);
   let renderedProcessDetails = $state(initialShowProcessDetails);
   let hasMountedProcessDetails = $state(initialShowProcessDetails);
+  let paneLayout = $state<PaneLayout>(localStorage.getItem(PANE_LAYOUT_STORAGE_KEY) === 'compact' ? 'compact' : 'comfortable');
+  const comfortablePanes = $derived(paneLayout === 'comfortable');
   let compactProjectPaths = $state(localStorage.getItem(PROJECT_LIST_PATH_MODE_STORAGE_KEY) !== 'full');
   let showSessionIds = $state(localStorage.getItem(SESSION_ID_VISIBILITY_STORAGE_KEY) !== 'hidden');
   let isSourceDropdownOpen = $state(false);
@@ -2263,6 +2268,10 @@
           void tick().then(scheduleConversationProgressUpdate);
       }, 120);
   }
+  function setPaneLayout(layout: PaneLayout) {
+      paneLayout = layout;
+      localStorage.setItem(PANE_LAYOUT_STORAGE_KEY, layout);
+  }
   function toggleCompactProjectPaths() {
       compactProjectPaths = !compactProjectPaths;
       localStorage.setItem(PROJECT_LIST_PATH_MODE_STORAGE_KEY, compactProjectPaths ? 'compact' : 'full');
@@ -3123,13 +3132,13 @@
   </div>
 </div>
 {:else}
-<div class={cn('relative flex h-screen overflow-hidden', isSidebarCollapsed && 'sidebar-collapsed')} style={`--sidebar-current-width: ${isSidebarCollapsed ? 0 : sidebarWidth}px`}>
+<div class={cn('relative flex h-screen overflow-hidden', comfortablePanes && 'bg-sidebar', isSidebarCollapsed && 'sidebar-collapsed')}>
   <div
       class="window-drag-region hidden"
       data-tauri-drag-region
       aria-hidden="true"
   ></div>
-  <aside class={cn('sidebar chrome-scope flex w-[var(--sidebar-width)] max-w-[420px] min-w-[220px] flex-none flex-col overflow-visible border-r border-divider bg-sidebar max-md:fixed max-md:inset-y-0 max-md:-left-full max-md:z-[100] max-md:transition-[left] max-md:duration-300', isSidebarCollapsed && 'hidden')} style={`width: ${sidebarWidth}px`}>
+  <aside class={cn('sidebar chrome-scope flex w-[var(--sidebar-width)] max-w-[420px] min-w-[220px] flex-none flex-col overflow-visible bg-sidebar max-md:fixed max-md:inset-y-0 max-md:-left-full max-md:z-[100] max-md:transition-[left] max-md:duration-300', !comfortablePanes && 'border-r border-divider', isSidebarCollapsed && 'hidden')} style={`width: ${sidebarWidth}px`}>
     <div class="sidebar-content min-h-0 flex-1 overflow-y-auto p-0" id="projectsList">
         <div class="flex flex-col gap-1 p-2">
             {#each projects as project}
@@ -3286,10 +3295,10 @@
       onlostpointercapture={finishSidebarResize}
       onkeydown={handleSidebarResizeKeydown}
   >
-      <span class={cn('absolute inset-y-0 left-[3px] w-0.5 bg-transparent transition-colors duration-150 group-hover:bg-accent-blue/55 group-focus-visible:bg-accent-blue/55', isSidebarResizing && 'bg-accent-blue/55')} aria-hidden="true"></span>
+      <span class={cn('absolute left-[3px] w-0.5 bg-transparent transition-colors duration-150 group-hover:bg-accent-blue/55 group-focus-visible:bg-accent-blue/55', comfortablePanes ? 'inset-y-5 rounded-full' : 'inset-y-0', isSidebarResizing && 'bg-accent-blue/55')} aria-hidden="true"></span>
   </div>
 
-  <main class="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+  <main class={cn('relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background', comfortablePanes && 'm-2 rounded-lg border border-border', comfortablePanes && !isSidebarCollapsed && 'md:ml-0')}>
      <div class={cn('h-full flex-col overflow-hidden', currentView === 'list' ? 'flex' : 'hidden')} id="listView">
          <div class="flex-1 overflow-y-auto px-3 pb-3 pt-2" id="conversationsList">
             {#if conversations.length === 0}
@@ -3568,7 +3577,7 @@
       {#if currentView === 'detail' && currentConversation}
         {#if conversationProgressAnchors.length > 0}
             <div
-                class="group/nav fixed top-[132px] left-[calc(var(--sidebar-current-width,var(--sidebar-width))+4px)] z-[1050] min-h-12 w-4 overflow-visible max-md:top-[108px] max-md:left-1 max-md:min-h-10"
+                class="group/nav absolute top-[132px] left-1 z-[1050] min-h-12 w-4 overflow-visible max-md:top-[108px] max-md:min-h-10"
                 style={`height: ${getConversationProgressNavHeight(conversationProgressAnchors.length)}`}
                 role="group"
                 aria-label={t('detail.conversation_progress')}
@@ -3770,6 +3779,17 @@
                   <section>
                       <h5 class="mb-2 text-xs font-medium text-secondary-foreground">{t('index.display')}</h5>
                       <div class="settings-group divide-y divide-border overflow-hidden">
+                          <div class="flex min-h-[58px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2">
+                              <span id="pane-layout-label" class="text-[14px] leading-5">{t('index.panes')}</span>
+                              <div class="grid grid-cols-2 rounded-sm border border-border bg-muted p-0.5" role="radiogroup" aria-labelledby="pane-layout-label">
+                                  {#each paneLayouts as layout}
+                                      <label class="relative cursor-pointer">
+                                          <input class="peer absolute inset-0 size-full cursor-pointer opacity-0" type="radio" name="pane-layout" value={layout} checked={paneLayout === layout} onchange={() => setPaneLayout(layout)} />
+                                          <span class="block rounded-[6px] border border-transparent px-3 py-1 text-center text-[13px] leading-5 text-secondary-foreground transition-colors peer-hover:text-foreground peer-checked:border-border peer-checked:bg-background peer-checked:font-medium peer-checked:text-foreground peer-focus-visible:outline-2 peer-focus-visible:-outline-offset-2 peer-focus-visible:outline-primary">{t(`index.panes.${layout}`)}</span>
+                                      </label>
+                                  {/each}
+                              </div>
+                          </div>
                           {@render preference('index.compact_paths', 'index.compact_paths_hint', compactProjectPaths, toggleCompactProjectPaths)}
                           {@render preference('index.hide_tool_calls', 'index.hide_tool_calls_hint', hideFunctionCalls, toggleHideFunctionCalls)}
                           {@render preference('index.show_session_ids', 'index.show_session_ids_hint', showSessionIds, toggleShowSessionIds)}
