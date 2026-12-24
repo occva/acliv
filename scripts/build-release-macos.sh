@@ -39,7 +39,6 @@ release_dir="$repo_root/release/v$version"
 notes_source="${release_notes_path:-$repo_root/docs/releases/v$version.md}"
 "$repo_root/scripts/sync-version.sh" "$version"
 "$repo_root/scripts/assert-release-notes.sh" "$notes_source"
-"$repo_root/scripts/prepare-macos-icon.sh"
 
 if [[ "$unsigned" -ne 1 && -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
   key_path="${TAURI_SIGNING_PRIVATE_KEY_PATH:-$HOME/.acliv/tauri-updater.key}"

@@ -213,11 +213,6 @@ jobs:
           add-rust-environment-hash-key: false
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - name: Select Xcode for layered macOS icons
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
-
       - name: Install frontend dependencies
         run: npm ci --prefer-offline --no-audit
 
@@ -230,17 +225,6 @@ jobs:
           ./scripts/assert-version.sh "$version"
           ./scripts/assert-release-notes.sh "docs/releases/v${version}.md"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Restore prepared macOS icon
-        id: macos-icon-cache
-        uses: actions/cache@v4
-        with:
-          path: src-tauri/icons/icon.icns
-          key: macos-icon-${{ hashFiles('public/icon.png', 'scripts/prepare-macos-icon.sh') }}
-
-      - name: Prepare macOS icon
-        if: steps.macos-icon-cache.outputs.cache-hit != 'true'
-        run: bash scripts/prepare-macos-icon.sh
 
       - name: Verify updater signing secrets
         shell: bash
