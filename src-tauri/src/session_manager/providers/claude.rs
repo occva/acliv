@@ -502,6 +502,7 @@ fn parse_session_with_branch(
         model,
         created_at,
         last_active_at,
+        last_active_verified: last_active_at.is_some(),
         source_path: Some(path.to_string_lossy().to_string()),
         resume_command: (!agent_session).then(|| format!("claude --resume {session_id}")),
         archived: false,

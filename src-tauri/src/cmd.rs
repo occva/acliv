@@ -23,7 +23,7 @@ pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, String
     let sessions = tauri::async_runtime::spawn_blocking(session_manager::scan_sessions)
         .await
         .map_err(|e| format!("Failed to scan sessions: {e}"))?;
-    Ok(sessions)
+    Ok(search_index::filter_cleaned_sessions(sessions))
 }
 
 #[tauri::command]
@@ -292,6 +292,26 @@ pub async fn get_session_messages(
     .map_err(|e| format!("Failed to load session messages: {e}"))?
 }
 
+/// 扫描可清理的历史对话（只读预览）
+#[tauri::command]
+pub async fn scan_history_cleanup(
+    request: search_index::HistoryCleanupScanRequest,
+) -> Result<search_index::HistoryCleanupScanResult, String> {
+    tauri::async_runtime::spawn_blocking(move || search_index::scan_history_cleanup(request))
+        .await
+        .map_err(|e| format!("Failed to scan history cleanup: {e}"))?
+}
+
+/// 执行已确认的历史对话清理
+#[tauri::command]
+pub async fn execute_history_cleanup(
+    request: search_index::HistoryCleanupExecuteRequest,
+) -> Result<search_index::HistoryCleanupExecuteResult, String> {
+    tauri::async_runtime::spawn_blocking(move || search_index::execute_history_cleanup(request))
+        .await
+        .map_err(|e| format!("Failed to execute history cleanup: {e}"))?
+}
+
 /// 删除指定会话及其 provider 侧关联资源
 #[tauri::command]
 pub async fn delete_session(
@@ -304,11 +324,21 @@ pub async fn delete_session(
     let source_path = sourcePath.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        let deleted = session_manager::delete_session(&provider_id, &session_id, &source_path)?;
-        if deleted {
-            let _ = search_index::delete_indexed_session(&provider_id, &source_path);
+        match session_manager::delete_session(&provider_id, &session_id, &source_path) {
+            Ok(deleted) => {
+                if deleted {
+                    let _ = search_index::delete_indexed_session(&provider_id, &source_path);
+                }
+                Ok(deleted)
+            }
+            Err(err) => {
+                if search_index::delete_source_missing_indexed_session(&provider_id, &source_path)? {
+                    Ok(true)
+                } else {
+                    Err(err)
+                }
+            }
         }
-        Ok(deleted)
     })
     .await
     .map_err(|e| format!("Failed to delete session: {e}"))?

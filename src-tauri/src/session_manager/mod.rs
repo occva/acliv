@@ -25,6 +25,8 @@ pub struct SessionMeta {
     pub created_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_active_at: Option<i64>,
+    #[serde(skip)]
+    pub last_active_verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -297,6 +299,46 @@ fn should_replace_copy(current: &SessionMeta, candidate: &SessionMeta) -> bool {
     )
 }
 
+pub(crate) fn history_content_fingerprint(messages: &[SessionMessage]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut mix = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(&(messages.len() as u64).to_le_bytes());
+    let mut total_len = 0_u64;
+    let mut max_ts = 0_i64;
+    for message in messages {
+        total_len = total_len.saturating_add(message.content.len() as u64);
+        if let Some(ts) = message.ts {
+            max_ts = max_ts.max(ts);
+        }
+        mix(message.role.as_bytes());
+        mix(message.kind.as_bytes());
+        mix(&(message.content.len() as u64).to_le_bytes());
+        mix(&message.content.as_bytes()[..message.content.len().min(256)]);
+    }
+    mix(&total_len.to_le_bytes());
+    mix(&max_ts.to_le_bytes());
+    format!("v1:{:016x}:{}:{}:{}", hash, messages.len(), total_len, max_ts)
+}
+
+pub(crate) fn history_cleanup_fingerprint(
+    provider_id: &str,
+    source_path: &str,
+    base_fingerprint: &str,
+) -> Result<String, String> {
+    if provider_id == "omp" {
+        let subagent = crate::session_manager::providers::pi::omp_subagent_fingerprint(
+            Path::new(source_path),
+        )?;
+        return Ok(format!("{base_fingerprint}|{subagent}"));
+    }
+    Ok(base_fingerprint.to_string())
+}
+
 pub fn load_session_content(
     provider_id: &str,
     source_path: &str,
@@ -340,11 +382,36 @@ pub fn delete_session(
     session_id: &str,
     source_path: &str,
 ) -> Result<bool, String> {
+    delete_session_inner(provider_id, session_id, source_path, false)
+}
+
+/// Cleanup-initiated deletion that avoids mutating shared source-side index
+/// files which cannot be coordinated safely with the owning tool/Gateway.
+pub fn delete_cleanup_session(
+    provider_id: &str,
+    session_id: &str,
+    source_path: &str,
+) -> Result<bool, String> {
+    delete_session_inner(provider_id, session_id, source_path, true)
+}
+
+fn delete_session_inner(
+    provider_id: &str,
+    session_id: &str,
+    source_path: &str,
+    cleanup_mode: bool,
+) -> Result<bool, String> {
     if provider_id == "hermes" {
         return Err("Hermes Agent sessions are read-only".to_string());
     }
     let root = crate::paths::get_provider_base_dir(provider_id)?;
-    delete_session_with_root(provider_id, session_id, Path::new(source_path), &root)
+    delete_session_with_root(
+        provider_id,
+        session_id,
+        Path::new(source_path),
+        &root,
+        cleanup_mode,
+    )
 }
 
 fn delete_session_with_root(
@@ -352,6 +419,7 @@ fn delete_session_with_root(
     session_id: &str,
     source_path: &Path,
     root: &Path,
+    cleanup_mode: bool,
 ) -> Result<bool, String> {
     let validated_root = canonicalize_existing_path(root, "session root")?;
     let source_text = source_path.to_string_lossy();
@@ -384,8 +452,23 @@ fn delete_session_with_root(
     match provider_id {
         "codex" => codex::delete_session(&validated_root, dispatch_source, session_id),
         "claude" => claude::delete_session(&validated_root, dispatch_source, session_id),
-        "opencode" => opencode::delete_session(&validated_root, dispatch_source, session_id),
-        "openclaw" => openclaw::delete_session(&validated_root, dispatch_source, session_id),
+        "opencode" => {
+            // Legacy OpenCode paths are `<storage>/message/<sessionID>`; the
+            // provider delete implementation expects the storage root itself.
+            let storage_root = dispatch_source
+                .parent()
+                .and_then(|message_root| message_root.parent())
+                .filter(|storage| validated_source.starts_with(storage))
+                .unwrap_or(&validated_root);
+            opencode::delete_session(storage_root, dispatch_source, session_id)
+        }
+        "openclaw" => {
+            if cleanup_mode {
+                openclaw::delete_session_file_only(&validated_root, dispatch_source, session_id)
+            } else {
+                openclaw::delete_session(&validated_root, dispatch_source, session_id)
+            }
+        }
         "gemini" => gemini::delete_session(&validated_root, dispatch_source, session_id),
         "pi" => pi::delete_session(&validated_root, dispatch_source, session_id),
         "omp" => pi::delete_omp_session(&validated_root, dispatch_source, session_id),
@@ -415,7 +498,7 @@ mod tests {
         let source = outside.path().join("session.jsonl");
         std::fs::write(&source, "{}").expect("write source");
 
-        let err = delete_session_with_root("codex", "session-1", &source, root.path())
+        let err = delete_session_with_root("codex", "session-1", &source, root.path(), false)
             .expect_err("expected outside-root path to be rejected");
 
         assert!(err.contains("outside provider root"));
@@ -426,7 +509,7 @@ mod tests {
         let root = tempdir().expect("tempdir");
         let missing = root.path().join("missing.jsonl");
 
-        let err = delete_session_with_root("codex", "session-1", &missing, root.path())
+        let err = delete_session_with_root("codex", "session-1", &missing, root.path(), false)
             .expect_err("expected missing source path to fail");
 
         assert!(err.contains("session source not found"));

@@ -148,6 +148,7 @@ fn parse_session(path: &Path) -> Result<SessionMeta, String> {
         model: parsed.model,
         created_at: parsed.created_at.or(fallback_ts),
         last_active_at: parsed.last_active_at.or(fallback_ts),
+        last_active_verified: parsed.last_active_at.is_some(),
         source_path: Some(path.to_string_lossy().to_string()),
         resume_command: Some(RESUME_COMMAND.to_string()),
         archived: false,

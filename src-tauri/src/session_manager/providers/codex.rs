@@ -558,7 +558,7 @@ fn format_function_call_content(payload: &Value) -> String {
     raw_arguments.to_string()
 }
 
-pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<bool, String> {
+pub fn delete_session(root: &Path, path: &Path, session_id: &str) -> Result<bool, String> {
     let meta = parse_session(path, &HashMap::new(), &HashMap::new())
         .ok_or_else(|| format!("Failed to parse Codex session metadata: {}", path.display()))?;
 
@@ -569,24 +569,75 @@ pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<boo
         ));
     }
 
-    let sibling = if path.to_string_lossy().ends_with(".jsonl.zst") {
-        path.to_string_lossy()
-            .strip_suffix(".zst")
-            .map(PathBuf::from)
-    } else {
-        Some(PathBuf::from(format!("{}.zst", path.to_string_lossy())))
-    };
-    fs::remove_file(path).map_err(|e| {
-        format!(
-            "Failed to delete Codex session file {}: {e}",
-            path.display()
+    let canonical_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let base_for_copies = if canonical_path.to_string_lossy().ends_with(".zst") {
+        PathBuf::from(
+            canonical_path
+                .to_string_lossy()
+                .strip_suffix(".zst")
+                .unwrap_or(&canonical_path.to_string_lossy()),
         )
-    })?;
-    if let Some(sibling) = sibling.filter(|candidate| candidate.is_file()) {
-        fs::remove_file(&sibling).map_err(|e| {
+    } else {
+        canonical_path.clone()
+    };
+    let mut local_copies = Vec::new();
+    for candidate in [
+        canonical_path.clone(),
+        base_for_copies,
+        PathBuf::from(format!(
+            "{}.zst",
+            canonical_path
+                .to_string_lossy()
+                .strip_suffix(".zst")
+                .unwrap_or(&canonical_path.to_string_lossy())
+        )),
+    ] {
+        if candidate.is_file() && !local_copies.contains(&candidate) {
+            local_copies.push(candidate);
+        }
+    }
+    let relative = canonical_path
+        .strip_prefix(&canonical_root)
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| {
+            canonical_root
+                .parent()
+                .map(|home| home.join("archived_sessions"))
+                .and_then(|archived| {
+                    canonical_path
+                        .strip_prefix(archived)
+                        .ok()
+                        .map(PathBuf::from)
+                })
+        });
+    let mut files_to_delete: Vec<PathBuf> = local_copies;
+    if let (Some(relative), Some(home)) = (relative, canonical_root.parent()) {
+        let archived_root = home.join("archived_sessions");
+        let relative_text = relative.to_string_lossy();
+        let relative_base = relative_text.strip_suffix(".zst").unwrap_or(&relative_text);
+        let alt_root = if canonical_path.starts_with(&canonical_root) {
+            archived_root
+        } else {
+            canonical_root.clone()
+        };
+        for relative_candidate in [
+            relative_text.to_string(),
+            relative_base.to_string(),
+            format!("{relative_base}.zst"),
+        ] {
+            let candidate = alt_root.join(relative_candidate);
+            if candidate.is_file() && !files_to_delete.contains(&candidate) {
+                files_to_delete.push(candidate);
+            }
+        }
+    }
+    for file in files_to_delete {
+        fs::remove_file(&file).map_err(|e| {
             format!(
-                "Failed to delete Codex session copy {}: {e}",
-                sibling.display()
+                "Failed to delete Codex session file {}: {e}",
+                file.display()
             )
         })?;
     }
@@ -660,10 +711,10 @@ fn parse_session_with_state(
         .as_ref()
         .and_then(|value| i64::try_from(value.len()).ok());
     let created_at = state.and_then(|row| row.created_at).or(parsed.created_at);
-    let last_active_at = state
-        .and_then(|row| row.updated_at)
-        .or(parsed.last_active_at)
-        .or(source_mtime);
+    let state_last = state.and_then(|row| row.updated_at);
+    let parsed_last = parsed.last_active_at;
+    let last_active_at = state_last.or(parsed_last).or(source_mtime);
+    let last_active_verified = state_last.is_some() || parsed_last.is_some();
     let archived = state.map(|row| row.archived).unwrap_or(archived_by_path);
 
     Some(SessionMeta {
@@ -679,6 +730,7 @@ fn parse_session_with_state(
         model: state.and_then(|row| row.model.clone()).or(parsed.model),
         created_at,
         last_active_at,
+        last_active_verified,
         source_path: Some(path.to_string_lossy().to_string()),
         resume_command: Some(format!("codex resume {session_id}")),
         archived,

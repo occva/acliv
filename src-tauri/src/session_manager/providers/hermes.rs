@@ -349,7 +349,9 @@ fn scan_database(
             .and_then(|s| normalize_title_candidate(&s, 160));
         let started = millis(row.get(5)?);
         let ended = millis(row.get(6)?);
-        let last = started.max(ended).max(millis(row.get(7)?));
+        let transcript_last = millis(row.get(7)?);
+        let last = started.max(ended).max(transcript_last);
+        let last_active_verified = ended.is_some() || transcript_last.is_some();
         let message_count: i64 = row.get(8)?;
         let content_hash: i64 = row.get(9)?;
         let revision = format!(
@@ -370,6 +372,7 @@ fn scan_database(
             model: row.get::<_, Option<String>>(2)?.filter(|s| !s.is_empty()),
             created_at: started.or(source_mtime),
             last_active_at: last.or(source_mtime),
+            last_active_verified,
             source_path: Some(format!("{}#{}", database.display(), encode_id(&id))),
             resume_command: resume_command(profile, &id),
             archived: false,

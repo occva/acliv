@@ -1,5 +1,6 @@
 use std::fs;
 
+use chrono::Local;
 use rusqlite::{Connection, OptionalExtension};
 
 use super::types::{SearchIndexSourceStat, SearchIndexStatus};
@@ -7,6 +8,9 @@ use super::types::{SearchIndexSourceStat, SearchIndexStatus};
 pub fn get_status(connection: &Connection) -> Result<SearchIndexStatus, String> {
     let db_path_buf = crate::paths::get_search_db_path();
     let db_path = db_path_buf.to_string_lossy().to_string();
+    let now = Local::now();
+    let server_now_ms = now.timestamp_millis();
+    let server_timezone_offset_minutes = now.offset().local_minus_utc() / 60;
     let db_size_bytes = fs::metadata(&db_path_buf)
         .ok()
         .and_then(|metadata| i64::try_from(metadata.len()).ok())
@@ -28,6 +32,8 @@ pub fn get_status(connection: &Connection) -> Result<SearchIndexStatus, String> 
             last_successful_sync_at: None,
             last_error_at: None,
             db_size_bytes,
+            server_now_ms,
+            server_timezone_offset_minutes,
             error_count: 0,
             sources: Vec::new(),
         });
@@ -82,6 +88,8 @@ pub fn get_status(connection: &Connection) -> Result<SearchIndexStatus, String> 
         last_successful_sync_at,
         last_error_at,
         db_size_bytes,
+        server_now_ms,
+        server_timezone_offset_minutes,
         error_count,
         sources,
     })

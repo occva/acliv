@@ -285,6 +285,19 @@
     @apply rounded-md border border-border bg-card;
 }
 
+.settings-scope summary {
+    list-style: none;
+}
+
+.settings-scope summary::-webkit-details-marker {
+    display: none;
+}
+
+.settings-scope input[type="checkbox"],
+.settings-scope input[type="radio"] {
+    accent-color: var(--chrome-accent);
+}
+
 .settings-action {
     @apply inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border border-border bg-muted px-3 text-[12px] text-foreground no-underline transition-colors hover:border-border-light disabled:cursor-not-allowed disabled:opacity-50;
 }

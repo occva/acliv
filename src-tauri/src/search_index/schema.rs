@@ -37,6 +37,7 @@ pub fn run_migrations(connection: &Connection) -> Result<(), String> {
               model               TEXT,
               created_at          INTEGER,
               last_active_at      INTEGER,
+              last_active_verified INTEGER NOT NULL DEFAULT 0,
               message_count       INTEGER NOT NULL DEFAULT 0,
               has_tool_use        INTEGER NOT NULL DEFAULT 0,
               resume_command      TEXT,
@@ -45,6 +46,7 @@ pub fn run_migrations(connection: &Connection) -> Result<(), String> {
               archived            INTEGER NOT NULL DEFAULT 0,
               tokens_used         INTEGER,
               source_revision     TEXT,
+              source_missing      INTEGER NOT NULL DEFAULT 0,
               indexed_at          TEXT NOT NULL DEFAULT (datetime('now')),
               UNIQUE(source_id, source_path)
             );
@@ -53,6 +55,15 @@ pub fn run_migrations(connection: &Connection) -> Result<(), String> {
               provider_id TEXT PRIMARY KEY,
               fingerprint TEXT NOT NULL,
               updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS cleaned_sessions (
+              provider_id          TEXT NOT NULL,
+              provider_session_id  TEXT NOT NULL,
+              source_path          TEXT NOT NULL DEFAULT '',
+              content_fingerprint  TEXT NOT NULL,
+              excluded_at          TEXT NOT NULL DEFAULT (datetime('now')),
+              PRIMARY KEY(provider_id, provider_session_id)
             );
 
             CREATE INDEX IF NOT EXISTS idx_sessions_project      ON sessions(project_id);
@@ -159,6 +170,18 @@ pub fn run_migrations(connection: &Connection) -> Result<(), String> {
     )?;
     ensure_column(
         connection,
+        "sessions",
+        "source_missing",
+        "ALTER TABLE sessions ADD COLUMN source_missing INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        connection,
+        "sessions",
+        "last_active_verified",
+        "ALTER TABLE sessions ADD COLUMN last_active_verified INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        connection,
         "messages",
         "msg_uuid",
         "ALTER TABLE messages ADD COLUMN msg_uuid TEXT",
@@ -235,6 +258,24 @@ pub fn run_migrations(connection: &Connection) -> Result<(), String> {
         set_user_version(connection, SEARCH_SCHEMA_VERSION)?;
     }
 
+    connection
+        .execute(
+            r#"
+            UPDATE sessions
+            SET last_active_verified = 1,
+                last_active_at = (
+                  SELECT MAX(m.ts) FROM messages m
+                  WHERE m.session_id = sessions.id AND m.ts IS NOT NULL
+                )
+            WHERE last_active_verified = 0
+              AND EXISTS (
+                SELECT 1 FROM messages m
+                WHERE m.session_id = sessions.id AND m.ts IS NOT NULL
+              )
+            "#,
+            [],
+        )
+        .map_err(|e| format!("Failed to backfill verified session activity: {e}"))?;
     connection
         .execute_batch("PRAGMA optimize;")
         .map_err(|e| format!("Failed to optimize search DB: {e}"))?;

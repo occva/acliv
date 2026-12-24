@@ -25,6 +25,8 @@ pub struct SearchIndexStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error_at: Option<String>,
     pub db_size_bytes: i64,
+    pub server_now_ms: i64,
+    pub server_timezone_offset_minutes: i32,
     pub error_count: i64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<SearchIndexSourceStat>,
@@ -105,6 +107,7 @@ pub struct IndexedSession {
     pub archived: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens_used: Option<i64>,
+    pub source_missing: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

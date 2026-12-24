@@ -16,63 +16,16 @@ use super::types::{
 use super::{SyncProgress, SyncProgressPhase};
 
 pub fn rebuild_index(connection: &mut Connection) -> Result<RebuildSearchIndexResult, String> {
-    let (manifest_snapshot, manifest_failures) = collect_manifest_snapshot(connection, None)?;
-    if !manifest_failures.is_empty() {
-        let mut failed: Vec<String> = manifest_failures.into_iter().collect();
-        failed.sort();
-        return Err(format!(
-            "Cannot rebuild search index because provider manifests could not be read: {}",
-            failed.join(", ")
-        ));
-    }
-    let scan = session_manager::scan_sessions_with_status();
-    if !scan.failed_providers.is_empty() {
-        return Err(format!(
-            "Cannot rebuild search index because provider scans failed: {}",
-            scan.failed_providers.join(", ")
-        ));
-    }
-    let sessions = scan.sessions;
-    let mut error_sessions = 0_i64;
-
-    let transaction = connection
-        .transaction()
-        .map_err(|e| format!("Failed to start search index transaction: {e}"))?;
-
-    clear_existing_data(&transaction)?;
-    let source_ids = seed_sources(&transaction)?;
-
-    for session in &sessions {
-        if let Err(err) = upsert_session_index(&transaction, &source_ids, session) {
-            error_sessions += 1;
-            let source_id = source_ids
-                .get(session.provider_id.as_str())
-                .copied()
-                .unwrap_or_default();
-            insert_sync_log(
-                &transaction,
-                source_id,
-                session.source_path.as_deref().unwrap_or_default(),
-                "error",
-                Some(&err),
-            )?;
-        }
-    }
-
-    write_source_manifests(&transaction, &manifest_snapshot)?;
-    cleanup_empty_projects(&transaction)?;
-    transaction
-        .commit()
-        .map_err(|e| format!("Failed to commit search index rebuild: {e}"))?;
-
+    // Rebuild preserves source-missing ACLIV copies and cleanup exclusions.
+    let refreshed = refresh_index(connection)?;
     let snapshot = status::get_status(connection)?;
     Ok(RebuildSearchIndexResult {
         db_path: snapshot.db_path,
         sources_count: snapshot.sources_count,
         projects_count: snapshot.projects_count,
-        indexed_sessions: snapshot.sessions_count,
-        indexed_messages: snapshot.messages_count,
-        error_sessions,
+        indexed_sessions: refreshed.indexed_sessions,
+        indexed_messages: refreshed.indexed_messages,
+        error_sessions: refreshed.error_sessions,
     })
 }
 
@@ -199,6 +152,7 @@ where
         .map_err(|e| format!("Failed to start refresh transaction: {e}"))?;
     let source_ids = seed_sources(&transaction)?;
     let existing = load_existing_sessions(&transaction)?;
+    let mut cleanup_exclusions = load_cleanup_exclusions(&transaction)?;
     let failed_source_ids: HashSet<i64> = failed_providers
         .iter()
         .filter_map(|provider| source_ids.get(provider).copied())
@@ -248,9 +202,55 @@ where
         let file_state = read_source_metadata(session);
         let project = resolve_project(session, source_path);
 
+        if !existing.contains_key(&key) {
+            let exclusion_key = (
+                session.provider_id.clone(),
+                session.session_id.clone(),
+            );
+            if let Some(expected) = cleanup_exclusions.get(&exclusion_key).cloned() {
+                match session_manager::load_session_content(&session.provider_id, source_path) {
+                    Ok(content) => {
+                        let base_fingerprint =
+                            session_manager::history_content_fingerprint(&content.messages);
+                        let fingerprint = match session_manager::history_cleanup_fingerprint(
+                            &session.provider_id,
+                            source_path,
+                            &base_fingerprint,
+                        ) {
+                            Ok(fingerprint) => fingerprint,
+                            Err(err) => {
+                                error_sessions += 1;
+                                session_error_providers.insert(session.provider_id.clone());
+                                insert_sync_log(&transaction, source_id, source_path, "error", Some(&err))?;
+                                continue;
+                            }
+                        };
+                        if fingerprint == expected {
+                            skipped_sessions += 1;
+                            continue;
+                        }
+                        transaction
+                            .execute(
+                                "DELETE FROM cleaned_sessions WHERE provider_id = ? AND provider_session_id = ?",
+                                params![session.provider_id, session.session_id],
+                            )
+                            .map_err(|e| format!("Failed to clear cleanup exclusion: {e}"))?;
+                        cleanup_exclusions.remove(&exclusion_key);
+                    }
+                    Err(err) => {
+                        error_sessions += 1;
+                        session_error_providers.insert(session.provider_id.clone());
+                        insert_sync_log(&transaction, source_id, source_path, "error", Some(&err))?;
+                        continue;
+                    }
+                }
+            }
+        }
+
         match existing.get(&key) {
             Some(record)
-                if record.metadata_matches(session, &project)
+                if !record.source_missing
+                    && record.metadata_matches(session, &project)
                     && record.content_matches(&file_state, session) =>
             {
                 skipped_sessions += 1;
@@ -328,16 +328,48 @@ where
         if deferred.contains_key(provider) {
             continue;
         }
+        if provider == "omp" && is_omp_ignored_source_path(&key.source_path) {
+            delete_indexed_session_row(&transaction, existing_record.session_row_id)?;
+            removed_sessions += 1;
+            changed_sessions.push(IndexedSourceRef {
+                provider_id: provider.to_string(),
+                source_path: key.source_path.clone(),
+            });
+            insert_sync_log(
+                &transaction,
+                key.source_id,
+                &key.source_path,
+                "deleted",
+                Some("OMP nested subagent/trace transcript is not an independent session"),
+            )?;
+            continue;
+        }
+        let replaced_by_same_session = sessions.iter().any(|session| {
+            session.provider_id == provider
+                && session.session_id == existing_record.provider_session_id
+        });
+        if replaced_by_same_session {
+            delete_indexed_session_row(&transaction, existing_record.session_row_id)?;
+            removed_sessions += 1;
+            changed_sessions.push(IndexedSourceRef {
+                provider_id: provider.to_string(),
+                source_path: key.source_path.clone(),
+            });
+            insert_sync_log(
+                &transaction,
+                key.source_id,
+                &key.source_path,
+                "deleted",
+                Some("Replaced by another source path for the same native session"),
+            )?;
+            continue;
+        }
         // A file that still exists may have failed to parse. A different copy
         // selected for the same native session is a legitimate replacement.
         if matches!(
             provider,
             "claude" | "codex" | "dsh" | "pi" | "omp" | "gemini"
         ) && !matches!(Path::new(&key.source_path).try_exists(), Ok(false))
-            && !sessions.iter().any(|session| {
-                session.provider_id == provider
-                    && session.session_id == existing_record.provider_session_id
-            })
         {
             error_sessions += 1;
             session_error_providers.insert(provider.to_owned());
@@ -350,7 +382,16 @@ where
             )?;
             continue;
         }
-        delete_indexed_session_row(&transaction, existing_record.session_row_id)?;
+        if existing_record.source_missing {
+            skipped_sessions += 1;
+            continue;
+        }
+        transaction
+            .execute(
+                "UPDATE sessions SET source_missing = 1, indexed_at = datetime('now') WHERE id = ?",
+                params![existing_record.session_row_id],
+            )
+            .map_err(|e| format!("Failed to mark source-missing session: {e}"))?;
         changed_sessions.push(IndexedSourceRef {
             provider_id: provider.to_string(),
             source_path: key.source_path.clone(),
@@ -360,9 +401,9 @@ where
             key.source_id,
             &key.source_path,
             "deleted",
-            Some("Removed from index because source file no longer exists"),
+            Some("Source file missing; retained ACLIV copy until cleanup"),
         )?;
-        removed_sessions += 1;
+        updated_sessions += 1;
     }
 
     let manifests_to_write: HashMap<String, String> = manifest_snapshot
@@ -453,18 +494,54 @@ pub fn delete_indexed_session(
     Ok(true)
 }
 
-fn clear_existing_data(transaction: &Transaction<'_>) -> Result<(), String> {
-    transaction
-        .execute_batch(
-            r#"
-            DELETE FROM sync_log;
-            DELETE FROM messages;
-            DELETE FROM sessions;
-            DELETE FROM projects;
-            DELETE FROM source_manifests;
-            "#,
+pub fn delete_source_missing_indexed_session(
+    connection: &mut Connection,
+    provider_id: &str,
+    source_path: &str,
+) -> Result<bool, String> {
+    let transaction = connection
+        .transaction()
+        .map_err(|e| format!("Failed to start delete-index transaction: {e}"))?;
+    let source_ids = seed_sources(&transaction)?;
+    let Some(source_id) = source_ids.get(provider_id).copied() else {
+        return Ok(false);
+    };
+
+    let row = transaction
+        .query_row(
+            "SELECT id, provider_session_id FROM sessions
+             WHERE source_id = ? AND source_path = ? AND source_missing = 1",
+            params![source_id, source_path],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
         )
-        .map_err(|e| format!("Failed to clear previous search index data: {e}"))
+        .optional()
+        .map_err(|e| format!("Failed to look up source-missing indexed session: {e}"))?;
+    let Some((session_row_id, provider_session_id)) = row else {
+        transaction
+            .commit()
+            .map_err(|e| format!("Failed to finalize delete-index transaction: {e}"))?;
+        return Ok(false);
+    };
+
+    delete_indexed_session_row(&transaction, session_row_id)?;
+    transaction
+        .execute(
+            "DELETE FROM cleaned_sessions WHERE provider_id = ? AND provider_session_id = ?",
+            params![provider_id, provider_session_id],
+        )
+        .map_err(|e| format!("Failed to clear cleanup exclusion: {e}"))?;
+    cleanup_empty_projects(&transaction)?;
+    insert_sync_log(
+        &transaction,
+        source_id,
+        source_path,
+        "deleted",
+        Some("Deleted source-missing indexed copy after provider source was gone"),
+    )?;
+    transaction
+        .commit()
+        .map_err(|e| format!("Failed to commit delete-index transaction: {e}"))?;
+    Ok(true)
 }
 
 fn seed_sources(transaction: &Transaction<'_>) -> Result<HashMap<String, i64>, String> {
@@ -569,6 +646,7 @@ fn upsert_session_index(
                   model = ?,
                   created_at = ?,
                   last_active_at = ?,
+                  last_active_verified = ?,
                   message_count = ?,
                   has_tool_use = ?,
                   resume_command = ?,
@@ -577,6 +655,7 @@ fn upsert_session_index(
                   archived = ?,
                   tokens_used = ?,
                   source_revision = ?,
+                  source_missing = 0,
                   indexed_at = datetime('now')
                 WHERE id = ?
                 "#,
@@ -589,6 +668,7 @@ fn upsert_session_index(
                     model,
                     session.created_at,
                     session.last_active_at.or(session.created_at),
+                    session.last_active_verified,
                     message_count,
                     has_tool_use,
                     session.resume_command.as_deref(),
@@ -628,6 +708,7 @@ fn upsert_session_index(
                   model,
                   created_at,
                   last_active_at,
+                  last_active_verified,
                   message_count,
                   has_tool_use,
                   resume_command,
@@ -635,8 +716,9 @@ fn upsert_session_index(
                   raw_size,
                   archived,
                   tokens_used,
-                  source_revision
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  source_revision,
+                  source_missing
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
                 "#,
                 params![
                     project_id,
@@ -649,6 +731,7 @@ fn upsert_session_index(
                     model,
                     session.created_at,
                     session.last_active_at.or(session.created_at),
+                    session.last_active_verified,
                     message_count,
                     has_tool_use,
                     session.resume_command.as_deref(),
@@ -781,12 +864,14 @@ fn update_session_metadata(
               model = ?,
               created_at = ?,
               last_active_at = ?,
+              last_active_verified = ?,
               resume_command = ?,
               raw_mtime = ?,
               raw_size = ?,
               archived = ?,
               tokens_used = ?,
               source_revision = ?,
+              source_missing = 0,
               indexed_at = datetime('now')
             WHERE id = ?
             "#,
@@ -799,6 +884,7 @@ fn update_session_metadata(
                 model,
                 session.created_at,
                 session.last_active_at.or(session.created_at),
+                session.last_active_verified,
                 session.resume_command.as_deref(),
                 file_state.raw_mtime,
                 file_state.raw_size,
@@ -867,6 +953,13 @@ fn get_or_create_project(
     Ok(transaction.last_insert_rowid())
 }
 
+fn is_omp_ignored_source_path(source_path: &str) -> bool {
+    crate::session_manager::providers::utils::is_omp_ignored_jsonl_path(
+        &crate::paths::get_omp_sessions_dir(),
+        Path::new(source_path),
+    )
+}
+
 fn delete_indexed_session_row(
     transaction: &Transaction<'_>,
     session_row_id: i64,
@@ -895,6 +988,27 @@ fn cleanup_empty_projects(transaction: &Transaction<'_>) -> Result<(), String> {
     Ok(())
 }
 
+fn load_cleanup_exclusions(
+    transaction: &Transaction<'_>,
+) -> Result<HashMap<(String, String), String>, String> {
+    let mut stmt = transaction
+        .prepare(
+            "SELECT provider_id, provider_session_id, content_fingerprint FROM cleaned_sessions",
+        )
+        .map_err(|e| format!("Failed to prepare cleanup exclusion query: {e}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(((row.get::<_, String>(0)?, row.get::<_, String>(1)?), row.get::<_, String>(2)?))
+        })
+        .map_err(|e| format!("Failed to query cleanup exclusions: {e}"))?;
+    let mut result = HashMap::new();
+    for row in rows {
+        let (key, value) = row.map_err(|e| format!("Failed to read cleanup exclusion: {e}"))?;
+        result.insert(key, value);
+    }
+    Ok(result)
+}
+
 fn load_existing_sessions(
     transaction: &Transaction<'_>,
 ) -> Result<HashMap<SessionKey, IndexedSessionRecord>, String> {
@@ -914,12 +1028,14 @@ fn load_existing_sessions(
               s.model,
               s.created_at,
               s.last_active_at,
+              s.last_active_verified,
               s.resume_command,
               p.display_path,
               p.display_name,
               s.archived,
               s.tokens_used,
-              s.source_revision
+              s.source_revision,
+              s.source_missing
             FROM sessions s
             JOIN projects p ON p.id = s.project_id
             "#,
@@ -940,12 +1056,14 @@ fn load_existing_sessions(
                     model: row.get(9)?,
                     created_at: row.get(10)?,
                     last_active_at: row.get(11)?,
-                    resume_command: row.get(12)?,
-                    project_display_path: row.get(13)?,
-                    project_display_name: row.get(14)?,
-                    archived: row.get::<_, Option<bool>>(15)?.unwrap_or(false),
-                    tokens_used: row.get(16)?,
-                    source_revision: row.get(17)?,
+                    last_active_verified: row.get::<_, Option<bool>>(12)?.unwrap_or(false),
+                    resume_command: row.get(13)?,
+                    project_display_path: row.get(14)?,
+                    project_display_name: row.get(15)?,
+                    archived: row.get::<_, Option<bool>>(16)?.unwrap_or(false),
+                    tokens_used: row.get(17)?,
+                    source_revision: row.get(18)?,
+                    source_missing: row.get::<_, i64>(19)? != 0,
                 },
             ))
         })
@@ -1247,12 +1365,14 @@ struct IndexedSessionRecord {
     model: Option<String>,
     created_at: Option<i64>,
     last_active_at: Option<i64>,
+    last_active_verified: bool,
     resume_command: Option<String>,
     project_display_path: String,
     project_display_name: String,
     archived: bool,
     tokens_used: Option<i64>,
     source_revision: Option<String>,
+    source_missing: bool,
 }
 
 impl IndexedSessionRecord {
@@ -1264,6 +1384,7 @@ impl IndexedSessionRecord {
             && (!session.scan_stats || self.model == session.model)
             && self.created_at == session.created_at
             && self.last_active_at == session.last_active_at.or(session.created_at)
+            && self.last_active_verified == session.last_active_verified
             && self.resume_command == session.resume_command
             && self.project_display_path == project.display_path
             && self.project_display_name == project.display_name

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
@@ -18,43 +18,82 @@ use serde_json::Value;
 static FILE_LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\(file://[^)]+\)").expect("valid file link regex"));
 
+fn lines_lossy(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn read_head_lines(path: &Path, head_n: usize) -> io::Result<Vec<String>> {
+    if head_n == 0 {
+        return Ok(Vec::new());
+    }
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut head = Vec::with_capacity(head_n);
+    let mut buffer = Vec::new();
+    while head.len() < head_n {
+        buffer.clear();
+        if reader.read_until(b'\n', &mut buffer)? == 0 {
+            break;
+        }
+        let mut raw = buffer.as_slice();
+        if let Some(stripped) = raw.strip_suffix(b"\n") {
+            raw = stripped;
+        }
+        if let Some(stripped) = raw.strip_suffix(b"\r") {
+            raw = stripped;
+        }
+        head.push(String::from_utf8_lossy(raw).into_owned());
+    }
+    Ok(head)
+}
+
+fn read_tail_lines(path: &Path, file_len: u64, tail_n: usize) -> io::Result<Vec<String>> {
+    if tail_n == 0 || file_len == 0 {
+        return Ok(Vec::new());
+    }
+    let mut reader = File::open(path)?;
+    let mut chunks = Vec::new();
+    let mut pos = file_len;
+    let mut newline_count = 0usize;
+    // Read backwards in UTF-8-safe chunks until enough complete tail lines are covered.
+    while pos > 0 && newline_count <= tail_n {
+        let start = pos.saturating_sub(16_384);
+        let len = usize::try_from(pos - start).unwrap_or(16_384);
+        let mut buffer = vec![0_u8; len];
+        reader.seek(SeekFrom::Start(start))?;
+        reader.read_exact(&mut buffer)?;
+        newline_count += buffer.iter().filter(|byte| **byte == b'\n').count();
+        chunks.push(buffer);
+        pos = start;
+    }
+    let mut bytes = Vec::with_capacity(chunks.iter().map(Vec::len).sum());
+    for chunk in chunks.into_iter().rev() {
+        bytes.extend_from_slice(&chunk);
+    }
+    if pos > 0 {
+        // Drop the partial first line when the window starts in the middle of a line.
+        if let Some(index) = bytes.iter().position(|byte| *byte == b'\n') {
+            bytes.drain(..=index);
+        } else {
+            bytes.clear();
+        }
+    }
+    let all = lines_lossy(&bytes);
+    let skip = all.len().saturating_sub(tail_n);
+    Ok(all.into_iter().skip(skip).collect())
+}
+
 /// Read the first `head_n` lines and last `tail_n` lines from a file.
-/// For small files (< 16 KB), reads all lines once to avoid unnecessary seeking.
 pub fn read_head_tail_lines(
     path: &Path,
     head_n: usize,
     tail_n: usize,
 ) -> io::Result<(Vec<String>, Vec<String>)> {
-    let file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-
-    // For small files, read all lines once and split
-    if file_len < 16_384 {
-        let reader = BufReader::new(file);
-        let all: Vec<String> = reader.lines().map_while(Result::ok).collect();
-        let head = all.iter().take(head_n).cloned().collect();
-        let skip = all.len().saturating_sub(tail_n);
-        let tail = all.into_iter().skip(skip).collect();
-        return Ok((head, tail));
-    }
-
-    // Read head lines from the beginning
-    let reader = BufReader::new(file);
-    let head: Vec<String> = reader.lines().take(head_n).map_while(Result::ok).collect();
-
-    // Seek to last ~16 KB for tail lines
-    let seek_pos = file_len.saturating_sub(16_384);
-    let mut file2 = File::open(path)?;
-    file2.seek(SeekFrom::Start(seek_pos))?;
-    let tail_reader = BufReader::new(file2);
-    let all_tail: Vec<String> = tail_reader.lines().map_while(Result::ok).collect();
-
-    // Skip first partial line if we seeked into the middle of a line
-    let skip_first = if seek_pos > 0 { 1 } else { 0 };
-    let usable: Vec<String> = all_tail.into_iter().skip(skip_first).collect();
-    let skip = usable.len().saturating_sub(tail_n);
-    let tail = usable.into_iter().skip(skip).collect();
-
+    let file_len = fs::metadata(path)?.len();
+    let head = read_head_lines(path, head_n)?;
+    let tail = read_tail_lines(path, file_len, tail_n)?;
     Ok((head, tail))
 }
 
@@ -431,27 +470,26 @@ pub(crate) fn is_omp_session_candidate(root: &Path, path: &Path) -> bool {
         return false;
     }
     let Ok(relative) = path.strip_prefix(root) else {
-        return true;
-    };
-    let components: Vec<_> = relative.components().collect();
-    if components.len() < 2 {
         return false;
-    }
-    // OMP 会话的产物目录与会话文件同名（去掉 .jsonl）；其中的 trace/tool JSONL 不是独立会话。
-    for index in 0..components.len().saturating_sub(1) {
-        let mut ancestor = root.to_path_buf();
-        for component in &components[..=index] {
-            ancestor.push(component.as_os_str());
-        }
-        if ancestor.is_dir() {
-            let mut sibling = ancestor.into_os_string();
-            sibling.push(".jsonl");
-            if PathBuf::from(sibling).is_file() {
-                return false;
-            }
-        }
-    }
-    true
+    };
+    // omp loads sessions from `<encoded-cwd>/<timestamp>_<sessionId>.jsonl`
+    // (docs/session.md, session-listing.ts `listSessionFiles`). Nested JSONL
+    // files are session artifacts: traces, blobs metadata, and task subagent
+    // transcripts whose headers carry `parentSession` + `forkTrigger: "task"`.
+    let components: Vec<_> = relative
+        .components()
+        .filter(|component| !matches!(component, std::path::Component::CurDir))
+        .collect();
+    components.len() == 2
+        && components
+            .iter()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+}
+
+pub(crate) fn is_omp_ignored_jsonl_path(root: &Path, path: &Path) -> bool {
+    path.extension().and_then(|value| value.to_str()) == Some("jsonl")
+        && path.strip_prefix(root).is_ok()
+        && !is_omp_session_candidate(root, path)
 }
 
 #[cfg(test)]
@@ -460,7 +498,10 @@ mod tests {
 
     use tempfile::tempdir;
 
-    use super::{is_omp_session_candidate, normalize_title_candidate, sqlite_source_state};
+    use super::{
+        is_omp_ignored_jsonl_path, is_omp_session_candidate, normalize_title_candidate,
+        read_head_tail_lines, sqlite_source_state,
+    };
 
     #[test]
     fn normalize_title_candidate_decodes_file_links_and_percent_sequences() {
@@ -473,25 +514,53 @@ mod tests {
     }
 
     #[test]
-    fn omp_sidecar_trace_files_are_not_sessions() {
+    fn omp_only_top_level_session_files_are_candidates() {
         let dir = tempdir().expect("tempdir");
         let project = dir.path().join("project");
         let session = project.join("2026-06-01T00-00-00-000Z_session-1.jsonl");
-        let sidecar_trace = project
-            .join("2026-06-01T00-00-00-000Z_session-1")
-            .join("changes.jsonl");
-        fs::create_dir_all(
-            session
-                .parent()
-                .unwrap()
-                .join("2026-06-01T00-00-00-000Z_session-1"),
-        )
-        .expect("create sidecar");
+        let sidecar_dir = project.join("2026-06-01T00-00-00-000Z_session-1");
+        let sidecar_trace = sidecar_dir.join("changes.jsonl");
+        let subagent = sidecar_dir.join("Reviewer.jsonl");
+        let orphan = project.join("orphan-sidecar").join("Reviewer.jsonl");
+        fs::create_dir_all(&sidecar_dir).expect("create sidecar");
+        fs::create_dir_all(orphan.parent().unwrap()).expect("create orphan sidecar");
         fs::write(&session, "{}\n").expect("write session");
         fs::write(&sidecar_trace, "{}\n").expect("write trace");
+        fs::write(&subagent, "{}\n").expect("write subagent transcript");
+        fs::write(&orphan, "{}\n").expect("write orphan transcript");
 
         assert!(is_omp_session_candidate(dir.path(), &session));
         assert!(!is_omp_session_candidate(dir.path(), &sidecar_trace));
+        assert!(!is_omp_session_candidate(dir.path(), &subagent));
+        assert!(!is_omp_session_candidate(dir.path(), &orphan));
+        assert!(is_omp_ignored_jsonl_path(dir.path(), &subagent));
+        assert!(!is_omp_ignored_jsonl_path(dir.path(), &session));
+    }
+
+    #[test]
+    fn tail_reader_skips_partial_multibyte_line_when_seeking() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("session.jsonl");
+        let huge_multibyte_prefix = "中".repeat(6000);
+        let tail = [
+            r#"{"timestamp":"2026-11-30T08-30-43.165Z","text":"开头"}"#,
+            r#"{"timestamp":"2026-11-30T09:19:05.202Z","text":"中间"}"#,
+            r#"{"timestamp":"2026-11-30T09:32:01.251Z","text":"结束"}"#,
+        ]
+        .join("\n");
+        fs::write(&path, format!("{huge_multibyte_prefix}\n{tail}\n")).expect("write session");
+
+        let (head, tail) = read_head_tail_lines(&path, 2, 3).expect("read head/tail");
+        assert_eq!(head.len(), 2);
+        assert_eq!(tail.len(), 3);
+        assert!(tail[2].contains("2026-11-30T09:32:01.251Z"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&tail[2])
+                .expect("last tail line is complete JSON")
+                .get("timestamp")
+                .and_then(serde_json::Value::as_str),
+            Some("2026-11-30T09:32:01.251Z")
+        );
     }
 
     #[test]

@@ -342,6 +342,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .into());
     }
+    if let Err(err) = spawn_blocking(search_index::migrate_index_on_startup)
+        .await
+        .map_err(|e| format!("Failed to migrate search index on startup: {e}"))
+        .and_then(|result| result)
+    {
+        eprintln!("[WARN] Failed to migrate search index on startup: {err}");
+    }
     println!("ACLIV (Web)");
     println!("Listening on: http://{host}:{port}");
     println!("Frontend dist: {}", frontend_dist.display());
@@ -403,6 +410,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/session/messages", post(get_session_messages))
         .route("/session/delete", post(delete_session))
+        .route("/history-cleanup/scan", post(scan_history_cleanup))
+        .route("/history-cleanup/execute", post(execute_history_cleanup))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
     let api_routes = Router::new()
         .route("/health", get(health))
@@ -881,7 +890,7 @@ async fn list_sessions() -> Result<Json<ApiResult<Vec<session_manager::SessionMe
 
     Ok(Json(ApiResult {
         ok: true,
-        data: sessions,
+        data: search_index::filter_cleaned_sessions(sessions),
     }))
 }
 
@@ -1189,6 +1198,26 @@ async fn get_session_messages(
     }))
 }
 
+async fn scan_history_cleanup(
+    Json(request): Json<search_index::HistoryCleanupScanRequest>,
+) -> Result<Json<ApiResult<search_index::HistoryCleanupScanResult>>, AppError> {
+    let result = spawn_blocking(move || search_index::scan_history_cleanup(request))
+        .await
+        .map_err(|e| AppError::internal(format!("Failed to scan history cleanup: {e}")))?
+        .map_err(AppError::internal)?;
+    Ok(Json(ApiResult { ok: true, data: result }))
+}
+
+async fn execute_history_cleanup(
+    Json(request): Json<search_index::HistoryCleanupExecuteRequest>,
+) -> Result<Json<ApiResult<search_index::HistoryCleanupExecuteResult>>, AppError> {
+    let result = spawn_blocking(move || search_index::execute_history_cleanup(request))
+        .await
+        .map_err(|e| AppError::internal(format!("Failed to execute history cleanup: {e}")))?
+        .map_err(AppError::internal)?;
+    Ok(Json(ApiResult { ok: true, data: result }))
+}
+
 async fn delete_session(
     Json(payload): Json<DeleteSessionRequest>,
 ) -> Result<Json<ApiResult<bool>>, AppError> {
@@ -1201,11 +1230,21 @@ async fn delete_session(
     let source_path = payload.source_path.clone();
 
     let ok = spawn_blocking(move || {
-        let deleted = session_manager::delete_session(&provider_id, &session_id, &source_path)?;
-        if deleted {
-            let _ = search_index::delete_indexed_session(&provider_id, &source_path);
+        match session_manager::delete_session(&provider_id, &session_id, &source_path) {
+            Ok(deleted) => {
+                if deleted {
+                    let _ = search_index::delete_indexed_session(&provider_id, &source_path);
+                }
+                Ok(deleted)
+            }
+            Err(err) => {
+                if search_index::delete_source_missing_indexed_session(&provider_id, &source_path)? {
+                    Ok(true)
+                } else {
+                    Err(err)
+                }
+            }
         }
-        Ok(deleted)
     })
     .await
     .map_err(|e| AppError::internal(format!("Failed to delete session: {e}")))?

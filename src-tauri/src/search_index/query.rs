@@ -62,7 +62,8 @@ pub fn list_sessions(
           sess.message_count,
           sess.has_tool_use,
           sess.archived,
-          sess.tokens_used
+          sess.tokens_used,
+          sess.source_missing
         FROM sessions sess
         JOIN sources src ON src.id = sess.source_id
         JOIN projects proj ON proj.id = sess.project_id
@@ -102,6 +103,7 @@ pub fn list_sessions(
                 has_tool_use: row.get::<_, bool>(13)?,
                 archived: row.get::<_, Option<bool>>(14)?.unwrap_or(false),
                 tokens_used: row.get(15)?,
+                source_missing: row.get(16)?,
             })
         })
         .map_err(|e| format!("Failed to execute indexed session query: {e}"))?;
@@ -172,7 +174,8 @@ pub fn list_sessions_page(
           sess.message_count,
           sess.has_tool_use,
           sess.archived,
-          sess.tokens_used
+          sess.tokens_used,
+          sess.source_missing
         FROM sessions sess
         JOIN sources src ON src.id = sess.source_id
         JOIN projects proj ON proj.id = sess.project_id
@@ -208,6 +211,7 @@ pub fn list_sessions_page(
                 has_tool_use: row.get::<_, bool>(13)?,
                 archived: row.get::<_, Option<bool>>(14)?.unwrap_or(false),
                 tokens_used: row.get(15)?,
+                source_missing: row.get(16)?,
             })
         })
         .map_err(|e| format!("Failed to execute paged indexed session query: {e}"))?;
@@ -227,7 +231,7 @@ pub fn list_projects(
         r#"
         SELECT
           proj.display_path,
-          proj.display_name,
+          MAX(proj.display_name) AS project_name,
           COUNT(sess.id) AS sessions_count
         FROM projects proj
         JOIN sources src ON src.id = proj.source_id
@@ -243,7 +247,7 @@ pub fn list_projects(
     }
 
     sql.push_str(
-        " GROUP BY proj.id, proj.display_path, proj.display_name HAVING COUNT(sess.id) > 0 ORDER BY sessions_count DESC, proj.display_name ASC",
+        " GROUP BY proj.display_path HAVING COUNT(sess.id) > 0 ORDER BY sessions_count DESC, project_name ASC",
     );
 
     let mut stmt = connection
@@ -299,7 +303,8 @@ pub fn list_sessions_by_source_paths(
           sess.message_count,
           sess.has_tool_use,
           sess.archived,
-          sess.tokens_used
+          sess.tokens_used,
+          sess.source_missing
         FROM sessions sess
         JOIN sources src ON src.id = sess.source_id
         JOIN projects proj ON proj.id = sess.project_id
@@ -336,6 +341,7 @@ pub fn list_sessions_by_source_paths(
                 has_tool_use: row.get::<_, bool>(13)?,
                 archived: row.get::<_, Option<bool>>(14)?.unwrap_or(false),
                 tokens_used: row.get(15)?,
+                source_missing: row.get(16)?,
             })
         })
         .map_err(|e| format!("Failed to execute indexed source-path query: {e}"))?;
@@ -943,4 +949,37 @@ fn finalize_search_result(total_count: i64, hits: Vec<InternalSearchHit>) -> Sea
 struct SearchContentResultInternal {
     total_count: i64,
     hits: Vec<InternalSearchHit>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search_index::schema;
+
+    #[test]
+    fn list_projects_merges_same_path_across_sources() {
+        let connection = Connection::open_in_memory().expect("in-memory db");
+        schema::run_migrations(&connection).expect("schema");
+        connection
+            .execute_batch(
+                r#"
+                INSERT INTO sources(id, name, base_path) VALUES
+                  (1, 'claude', '/tmp/claude'),
+                  (2, 'codex', '/tmp/codex');
+                INSERT INTO projects(id, source_id, slug, display_path, display_name) VALUES
+                  (1, 1, 'app', '/work/app', 'app'),
+                  (2, 2, 'app', '/work/app', 'app');
+                INSERT INTO sessions(project_id, source_id, provider_session_id, source_path, message_count) VALUES
+                  (1, 1, 'claude-1', '/tmp/claude/a.jsonl', 2),
+                  (2, 2, 'codex-1', '/tmp/codex/a.jsonl', 3);
+                "#,
+            )
+            .expect("fixture rows");
+
+        let projects = list_projects(&connection, None).expect("projects");
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].project, "/work/app");
+        assert_eq!(projects[0].project_name, "app");
+        assert_eq!(projects[0].sessions_count, 2);
+    }
 }

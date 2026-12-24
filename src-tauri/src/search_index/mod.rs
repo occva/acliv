@@ -1,3 +1,4 @@
+mod cleanup;
 mod db;
 mod error;
 mod indexer;
@@ -26,6 +27,11 @@ pub(crate) struct SyncProgress {
     pub total: i64,
 }
 
+#[allow(unused_imports)]
+pub use cleanup::{
+    execute_history_cleanup, scan_history_cleanup, HistoryCleanupExecuteRequest,
+    HistoryCleanupExecuteResult, HistoryCleanupScanRequest, HistoryCleanupScanResult,
+};
 pub use error::SearchIndexError;
 pub use types::{
     IndexedMessage, IndexedProjectOption, IndexedSession, PagedIndexedSessionsResult,
@@ -37,6 +43,7 @@ static INDEX_WRITE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 fn empty_index_status() -> SearchIndexStatus {
     let db_path_buf = db::db_path();
+    let now = chrono::Local::now();
     SearchIndexStatus {
         db_path: db_path_buf.to_string_lossy().to_string(),
         ready: false,
@@ -48,6 +55,8 @@ fn empty_index_status() -> SearchIndexStatus {
         last_successful_sync_at: None,
         last_error_at: None,
         db_size_bytes: 0,
+        server_now_ms: now.timestamp_millis(),
+        server_timezone_offset_minutes: now.offset().local_minus_utc() / 60,
         error_count: 0,
         sources: Vec::new(),
     }
@@ -64,6 +73,80 @@ pub fn rebuild_index() -> Result<RebuildSearchIndexResult, String> {
     let mut connection = db::open_connection()?;
     schema::run_migrations(&connection)?;
     indexer::rebuild_index(&mut connection)
+}
+
+/// Apply pending schema migrations at app startup so read-only entry points can
+/// safely use columns/tables introduced by the current version.
+pub fn migrate_index_on_startup() -> Result<(), String> {
+    if !search_db_exists() {
+        return Ok(());
+    }
+    let _guard = INDEX_WRITE_LOCK
+        .lock()
+        .map_err(|_| "Search index write lock is poisoned".to_string())?;
+    let connection = db::open_connection()?;
+    schema::run_migrations(&connection)
+}
+
+/// Hide sessions explicitly cleaned from the index when the UI falls back to
+/// reading providers directly. The cleanup scanner itself must keep seeing the
+/// preserved source files, so this filter is only for normal list responses.
+pub fn filter_cleaned_sessions(
+    sessions: Vec<crate::session_manager::SessionMeta>,
+) -> Vec<crate::session_manager::SessionMeta> {
+    if !search_db_exists() {
+        return sessions;
+    }
+    let Ok(connection) = db::open_readonly_connection() else {
+        return sessions;
+    };
+    let mut stmt = match connection.prepare(
+        "SELECT provider_id, provider_session_id, content_fingerprint FROM cleaned_sessions",
+    ) {
+        Ok(stmt) => stmt,
+        Err(_) => return sessions,
+    };
+    let exclusions: std::collections::HashMap<(String, String), String> = stmt
+        .query_map([], |row| {
+            Ok((
+                (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    if exclusions.is_empty() {
+        return sessions;
+    }
+    sessions
+        .into_iter()
+        .filter(|session| {
+            let key = (session.provider_id.clone(), session.session_id.clone());
+            let Some(expected) = exclusions.get(&key) else {
+                return true;
+            };
+            let Some(source_path) = session.source_path.as_deref() else {
+                return false;
+            };
+            let Ok(content) =
+                crate::session_manager::load_session_content(&session.provider_id, source_path)
+            else {
+                return false;
+            };
+            let base = crate::session_manager::history_content_fingerprint(&content.messages);
+            match crate::session_manager::history_cleanup_fingerprint(
+                &session.provider_id,
+                source_path,
+                &base,
+            ) {
+                Ok(current) => current != *expected,
+                Err(_) => false,
+            }
+        })
+        .collect()
 }
 
 pub fn get_index_status() -> Result<SearchIndexStatus, String> {
@@ -227,6 +310,18 @@ pub fn delete_indexed_session(provider_id: &str, source_path: &str) -> Result<bo
     indexer::delete_indexed_session(&mut connection, provider_id, source_path)
 }
 
+pub fn delete_source_missing_indexed_session(
+    provider_id: &str,
+    source_path: &str,
+) -> Result<bool, String> {
+    let _guard = INDEX_WRITE_LOCK
+        .lock()
+        .map_err(|_| "Search index write lock is poisoned".to_string())?;
+    let mut connection = db::open_connection()?;
+    schema::run_migrations(&connection)?;
+    indexer::delete_source_missing_indexed_session(&mut connection, provider_id, source_path)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -383,12 +478,371 @@ mod tests {
 
         fixture.remove_session("session-claude-1");
         let refreshed = refresh_index().expect("refresh after delete");
-        assert_eq!(refreshed.removed_sessions, 1);
+        assert_eq!(refreshed.removed_sessions, 0);
+        assert_eq!(refreshed.updated_sessions, 1);
 
         let hits = search_content("ALPHA_1", 10, Some("claude"), None, None, Some("relevance"))
-            .expect("search removed session")
+            .expect("search retained session")
+            .hits;
+        assert!(!hits.is_empty());
+        assert!(delete_indexed_session("claude", &fixture.source_path).unwrap());
+        let hits = search_content("ALPHA_1", 10, Some("claude"), None, None, Some("relevance"))
+            .expect("search deleted session")
             .hits;
         assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn source_missing_session_can_be_deleted_from_index() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = SearchFixture::new();
+        rebuild_index().expect("initial rebuild");
+        fixture.remove_session("session-claude-1");
+        refresh_index().expect("mark source missing");
+        assert_eq!(list_indexed_sessions(10, Some("claude")).unwrap().len(), 1);
+        assert!(
+            list_indexed_sessions(10, Some("claude")).unwrap()[0]
+                .source_missing
+        );
+        assert!(delete_source_missing_indexed_session("claude", &fixture.source_path).unwrap());
+        assert!(list_indexed_sessions(10, Some("claude")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_cleanup_only_index_and_file_delete_flow() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = SearchFixture::new();
+        rebuild_index().expect("initial rebuild");
+        let source_bytes = fs::read(&fixture.source_path).expect("read source");
+
+        let scan = scan_history_cleanup(HistoryCleanupScanRequest {
+            preset: Some("3m".to_string()),
+            provider_ids: vec!["claude".to_string()],
+            ..Default::default()
+        })
+        .expect("scan cleanup");
+        let candidate = scan
+            .candidates
+            .iter()
+            .find(|candidate| candidate.session_id == "session-claude-1")
+            .expect("cleanup candidate");
+        assert_eq!(candidate.category, "both");
+        assert_eq!(candidate.file_count, 1);
+        assert!(candidate.selectable_index);
+
+        let result = execute_history_cleanup(HistoryCleanupExecuteRequest {
+            scan_token: scan.scan_token.clone(),
+            delete_files: false,
+            selected_ids: vec![candidate.id.clone()],
+        })
+        .expect("execute index-only cleanup");
+        assert_eq!(result.completed_items, 1);
+        assert_eq!(result.deleted_db_sessions, 1);
+        assert_eq!(result.deleted_files, 0);
+        assert_eq!(fs::read(&fixture.source_path).expect("source preserved"), source_bytes);
+        assert_eq!(result.excluded_sessions, 1);
+        assert!(search_content("XYLOPHONE_CANARY_42", 10, Some("claude"), None, None, Some("relevance"))
+            .unwrap()
+            .hits
+            .is_empty());
+        let connection = super::db::open_connection().expect("open index database");
+        let exclusion_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM cleaned_sessions WHERE provider_id = 'claude' AND provider_session_id = 'session-claude-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count cleanup exclusion");
+        assert_eq!(exclusion_count, 1);
+        drop(connection);
+
+        refresh_index().expect("refresh respects exclusion");
+        assert!(search_content("XYLOPHONE_CANARY_42", 10, Some("claude"), None, None, Some("relevance"))
+            .unwrap()
+            .hits
+            .is_empty());
+
+        fixture.write_session(
+            "session-claude-1",
+            &[
+                ("user", "Investigate XYLOPHONE_CANARY_42"),
+                ("assistant", "NEW_ACTIVITY_AFTER_CLEANUP"),
+            ],
+        );
+        let refreshed = refresh_index().expect("refresh reimports new activity");
+        assert_eq!(refreshed.added_sessions, 1);
+        assert!(!search_content("XYLOPHONE_CANARY_42", 10, Some("claude"), None, None, Some("relevance"))
+            .unwrap()
+            .hits
+            .is_empty());
+
+        let scan = scan_history_cleanup(HistoryCleanupScanRequest {
+            preset: Some("3m".to_string()),
+            provider_ids: vec!["claude".to_string()],
+            ..Default::default()
+        })
+        .expect("rescan cleanup");
+        let candidate = scan
+            .candidates
+            .iter()
+            .find(|candidate| candidate.session_id == "session-claude-1")
+            .expect("cleanup candidate after reimport");
+        assert_eq!(candidate.category, "both");
+        let result = execute_history_cleanup(HistoryCleanupExecuteRequest {
+            scan_token: scan.scan_token,
+            delete_files: true,
+            selected_ids: vec![candidate.id.clone()],
+        })
+        .expect("execute cleanup with files");
+        assert_eq!(result.completed_items, 1);
+        assert_eq!(result.deleted_db_sessions, 1);
+        assert_eq!(result.deleted_files, 1);
+        assert_eq!(result.excluded_sessions, 0);
+        assert!(!PathBuf::from(&fixture.source_path).exists());
+        let connection = super::db::open_connection().expect("open index database");
+        let exclusion_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM cleaned_sessions WHERE provider_id = 'claude' AND provider_session_id = 'session-claude-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count cleanup exclusion after file delete");
+        assert_eq!(exclusion_count, 0);
+        drop(connection);
+        assert!(search_content("XYLOPHONE_CANARY_42", 10, Some("claude"), None, None, Some("relevance"))
+            .unwrap()
+            .hits
+            .is_empty());
+    }
+
+    #[test]
+    fn history_cleanup_local_only_requires_file_delete_and_works_without_index() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = SearchFixture::new();
+        let scan = scan_history_cleanup(HistoryCleanupScanRequest {
+            preset: Some("3m".to_string()),
+            provider_ids: vec!["claude".to_string()],
+            ..Default::default()
+        })
+        .expect("local-only cleanup scan");
+        let candidate = scan
+            .candidates
+            .iter()
+            .find(|candidate| candidate.session_id == "session-claude-1")
+            .expect("local-only candidate");
+        assert_eq!(candidate.category, "local_only");
+        assert_eq!(candidate.file_count, 1);
+        assert!(!super::db::db_path().exists());
+
+        let err = execute_history_cleanup(HistoryCleanupExecuteRequest {
+            scan_token: scan.scan_token.clone(),
+            delete_files: false,
+            selected_ids: vec![candidate.id.clone()],
+        })
+        .expect_err("local-only cleanup must be explicit about deleting files");
+        assert!(err.contains("仅本地对话"));
+
+        let result = execute_history_cleanup(HistoryCleanupExecuteRequest {
+            scan_token: scan.scan_token,
+            delete_files: true,
+            selected_ids: vec![candidate.id.clone()],
+        })
+        .expect("local-only file delete");
+        assert_eq!(result.completed_items, 1);
+        assert_eq!(result.deleted_files, 1);
+        assert_eq!(result.deleted_db_sessions, 0);
+        assert!(!PathBuf::from(&fixture.source_path).exists());
+    }
+
+    #[test]
+    fn omp_subagents_fold_into_parent_cleanup_and_legacy_rows_are_pruned() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _fixture = SearchFixture::new();
+        let now = chrono::Utc::now();
+        let old = now - chrono::Duration::days(160);
+        let old_child = now - chrono::Duration::days(150);
+        let recent = now - chrono::Duration::hours(1);
+        let old_iso = old.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let old_child_iso = old_child.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let recent_iso = recent.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let omp_root = PathBuf::from(std::env::var("ACLIV_OMP_DIR").expect("omp root env"));
+        let project_dir = omp_root.join("-tmp-OMPProject");
+        let stem = "2026-05-01T00-00-00-000Z_omp-parent";
+        let parent_path = project_dir.join(format!("{stem}.jsonl"));
+        let sidecar_dir = project_dir.join(stem);
+        fs::create_dir_all(&sidecar_dir).expect("create OMP sidecar");
+        let parent_lines = [
+            json!({
+                "type": "session",
+                "version": 3,
+                "id": "omp-parent",
+                "timestamp": old_iso,
+                "cwd": "/tmp/omp-project"
+            }),
+            json!({
+                "type": "message",
+                "id": "p1",
+                "timestamp": old_iso,
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "PARENT_OLD"}]
+                }
+            }),
+        ]
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+        fs::write(&parent_path, format!("{parent_lines}\n")).expect("write OMP parent");
+        let child_path = sidecar_dir.join("Reviewer.jsonl");
+        let write_child = |message_timestamp: &str| {
+            let child_lines = [
+                json!({
+                    "type": "session",
+                    "version": 3,
+                    "id": "omp-subagent-1",
+                    "timestamp": old_iso,
+                    "cwd": "/tmp/omp-project",
+                    "parentSession": parent_path.to_string_lossy(),
+                    "forkTrigger": "task"
+                }),
+                json!({
+                    "type": "message",
+                    "id": "c1",
+                    "timestamp": message_timestamp,
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "SUBAGENT_ACTIVITY"}]
+                    }
+                }),
+            ]
+            .into_iter()
+            .map(|value| value.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+            fs::write(&child_path, format!("{child_lines}\n")).expect("write OMP subagent");
+        };
+        write_child(&recent_iso);
+
+        rebuild_index().expect("rebuild with OMP parent");
+        let indexed = list_indexed_sessions(10, Some("omp")).expect("omp sessions");
+        assert_eq!(indexed.len(), 1);
+        assert_eq!(indexed[0].session_id, "omp-parent");
+
+        // Simulate a legacy row indexed before nested subagent transcripts were excluded.
+        let connection = super::db::open_connection().expect("open index");
+        let (project_id, source_id): (i64, i64) = connection
+            .query_row(
+                "SELECT s.project_id, s.source_id FROM sessions s JOIN sources src ON src.id = s.source_id WHERE src.name = 'omp' LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("omp project/source");
+        connection
+            .execute(
+                "INSERT INTO sessions (project_id, source_id, provider_session_id, source_path, title, last_active_at, message_count) VALUES (?, ?, 'omp-subagent-1', ?, 'legacy subagent', ?, 1)",
+                rusqlite::params![
+                    project_id,
+                    source_id,
+                    child_path.to_string_lossy().to_string(),
+                    old.timestamp_millis()
+                ],
+            )
+            .expect("insert legacy nested row");
+        drop(connection);
+
+        let refreshed = refresh_index().expect("refresh prunes nested OMP row");
+        assert_eq!(refreshed.removed_sessions, 1);
+        assert_eq!(refreshed.error_sessions, 0);
+        let indexed = list_indexed_sessions(10, Some("omp")).expect("omp sessions after prune");
+        assert_eq!(indexed.len(), 1);
+        assert_eq!(indexed[0].session_id, "omp-parent");
+
+        // Recent linked subagent activity protects the whole parent group.
+        let active_scan = scan_history_cleanup(HistoryCleanupScanRequest {
+            preset: Some("3m".to_string()),
+            provider_ids: vec!["omp".to_string()],
+            ..Default::default()
+        })
+        .expect("scan OMP cleanup with active subagent");
+        assert!(active_scan.candidates.is_empty());
+
+        // Once the linked subagent is also inactive, only the parent is a candidate.
+        write_child(&old_child_iso);
+        let scan = scan_history_cleanup(HistoryCleanupScanRequest {
+            preset: Some("3m".to_string()),
+            provider_ids: vec!["omp".to_string()],
+            ..Default::default()
+        })
+        .expect("scan OMP cleanup");
+        assert!(!scan
+            .candidates
+            .iter()
+            .any(|candidate| candidate.session_id == "omp-subagent-1"));
+        let parent = scan
+            .candidates
+            .iter()
+            .find(|candidate| candidate.session_id == "omp-parent")
+            .expect("parent cleanup candidate");
+        assert_eq!(parent.category, "both");
+        assert_eq!(parent.last_active_at, Some(old_child.timestamp_millis()));
+        assert!(parent.file_count >= 2);
+
+        let result = execute_history_cleanup(HistoryCleanupExecuteRequest {
+            scan_token: scan.scan_token,
+            delete_files: true,
+            selected_ids: vec![parent.id.clone()],
+        })
+        .expect("delete OMP parent and sidecar");
+        assert_eq!(result.completed_items, 1);
+        assert_eq!(result.deleted_db_sessions, 1);
+        assert!(result.deleted_files >= 2);
+        assert!(!parent_path.exists());
+        assert!(!sidecar_dir.exists());
+    }
+
+    #[test]
+    fn history_cleanup_handles_upstream_deleted_index_only_session() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = SearchFixture::new();
+        rebuild_index().expect("initial rebuild");
+        fs::remove_file(&fixture.source_path).expect("remove source");
+        refresh_index().expect("refresh retains source-missing copy");
+
+        let scan = scan_history_cleanup(HistoryCleanupScanRequest {
+            preset: Some("3m".to_string()),
+            provider_ids: vec!["claude".to_string()],
+            ..Default::default()
+        })
+        .expect("scan index-only cleanup");
+        let candidate = scan
+            .candidates
+            .iter()
+            .find(|candidate| candidate.session_id == "session-claude-1")
+            .expect("index-only candidate");
+        assert_eq!(candidate.category, "index_only");
+        assert_eq!(candidate.file_count, 0);
+        assert!(candidate.selectable_index);
+        let result = execute_history_cleanup(HistoryCleanupExecuteRequest {
+            scan_token: scan.scan_token,
+            delete_files: false,
+            selected_ids: vec![candidate.id.clone()],
+        })
+        .expect("delete index-only session");
+        assert_eq!(result.completed_items, 1);
+        assert_eq!(result.deleted_db_sessions, 1);
+        assert_eq!(result.deleted_files, 0);
+        assert!(list_indexed_sessions(10, Some("claude")).unwrap().is_empty());
     }
 
     #[test]
@@ -916,8 +1370,13 @@ mod tests {
         );
         assert!(has_index_changes().unwrap().changed);
         fs::rename(offline, root).unwrap();
-        fs::remove_file(path).unwrap();
-        assert_eq!(refresh_index().unwrap().removed_sessions, 1);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(refresh_index().unwrap().removed_sessions, 0);
+        assert_eq!(
+            get_indexed_session_messages("omp", &path.to_string_lossy()).unwrap()[0].content,
+            "offline"
+        );
+        assert!(delete_indexed_session("omp", &path.to_string_lossy()).unwrap());
     }
 
     #[test]

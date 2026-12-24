@@ -163,6 +163,35 @@ pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<boo
     Ok(true)
 }
 
+pub(crate) fn delete_session_file_only(
+    _root: &Path,
+    path: &Path,
+    session_id: &str,
+) -> Result<bool, String> {
+    if split_virtual_source(path).is_some() {
+        return Err("Deleting SQLite-backed OpenClaw sessions is not supported".to_string());
+    }
+    let meta = parse_session(path).ok_or_else(|| {
+        format!(
+            "Failed to parse OpenClaw session metadata: {}",
+            path.display()
+        )
+    })?;
+    if meta.session_id != session_id {
+        return Err(format!(
+            "OpenClaw session ID mismatch: expected {session_id}, found {}",
+            meta.session_id
+        ));
+    }
+    std::fs::remove_file(path).map_err(|e| {
+        format!(
+            "Failed to delete OpenClaw session file {}: {e}",
+            path.display()
+        )
+    })?;
+    Ok(true)
+}
+
 fn scan_database(path: &Path) -> Result<Vec<SessionMeta>, String> {
     let database = open_database(path)?;
     let rows = query_database_rows(&database.connection)?;
@@ -185,6 +214,7 @@ fn scan_database(path: &Path) -> Result<Vec<SessionMeta>, String> {
                 model: row.model,
                 created_at: row.created_at,
                 last_active_at: row.updated_at.or(database_mtime),
+                last_active_verified: row.updated_at.is_some(),
                 source_path: Some(virtual_source(path, &row.session_id)),
                 resume_command: None,
                 archived: false,
@@ -621,6 +651,7 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
         model: parsed.model,
         created_at: parsed.created_at,
         last_active_at: parsed.updated_at.or(source_mtime),
+        last_active_verified: parsed.updated_at.is_some(),
         source_path: Some(path.to_string_lossy().to_string()),
         resume_command: None,
         archived: false,
@@ -715,6 +746,8 @@ fn prune_sessions_index(
 }
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use tempfile::tempdir;
 
@@ -790,5 +823,27 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn file_only_delete_preserves_shared_sessions_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("claw-test.jsonl");
+        fs::write(
+            &path,
+            [
+                r#"{"type":"session","id":"claw-test","timestamp":"2026-11-01T00:00:00Z"}"#,
+                r#"{"type":"message","id":"m1","timestamp":"2026-11-01T00:00:01Z","message":{"role":"user","content":"hi"}}"#,
+            ]
+            .join("\n"),
+        )
+        .expect("transcript");
+        let index_path = dir.path().join("sessions.json");
+        let index_contents = r#"{"sessions":{"claw-test":{"sessionId":"claw-test"}}}"#;
+        fs::write(&index_path, index_contents).expect("sessions index");
+
+        assert!(delete_session_file_only(dir.path(), &path, "claw-test").expect("delete file only"));
+        assert!(!path.exists());
+        assert_eq!(fs::read_to_string(&index_path).unwrap(), index_contents);
     }
 }

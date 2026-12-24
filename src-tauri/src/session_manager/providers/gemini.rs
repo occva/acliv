@@ -91,6 +91,49 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
     parse_gemini(path).map(|parsed| parsed.messages)
 }
 
+pub(crate) fn session_artifact_dir(chat_path: &Path, session_id: &str) -> Option<PathBuf> {
+    let mut components = Path::new(session_id).components();
+    let only = components.next()?;
+    if components.next().is_some() || !matches!(only, std::path::Component::Normal(_)) {
+        return None;
+    }
+    let chats_dir = chat_path.parent()?;
+    if chats_dir.file_name().and_then(|value| value.to_str()) != Some("chats") {
+        return None;
+    }
+    Some(chats_dir.parent()?.join(session_id))
+}
+
+pub(crate) fn validate_session_artifacts_dir(dir: &Path) -> Result<(), String> {
+    let mut stack = vec![(dir.to_path_buf(), false)];
+    while let Some((current, inside_allowed)) = stack.pop() {
+        let entries = std::fs::read_dir(&current)
+            .map_err(|err| format!("无法读取 Gemini 会话产物目录 {}: {err}", current.display()))?;
+        for entry in entries {
+            let entry = entry
+                .map_err(|err| format!("无法读取 Gemini 会话产物目录项: {err}"))?;
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|err| format!("无法读取 Gemini 会话产物 {}: {err}", path.display()))?;
+            if meta.file_type().is_symlink() {
+                return Err(format!("Gemini 会话产物包含符号链接: {}", path.display()));
+            }
+            if meta.is_dir() {
+                let allowed = inside_allowed || matches!(name.as_ref(), "plans" | "tracker" | "tasks");
+                if !allowed {
+                    return Err(format!("Gemini 会话目录包含未知子目录: {}", path.display()));
+                }
+                stack.push((path, true));
+            } else if !meta.is_file() || !inside_allowed {
+                return Err(format!("Gemini 会话目录包含无法确认归属的文件: {}", path.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<bool, String> {
     let meta = parse_session(path).ok_or_else(|| {
         format!(
@@ -104,12 +147,34 @@ pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<boo
             meta.session_id
         ));
     }
+    let artifact_dir = session_artifact_dir(path, session_id);
+    if let Some(dir) = &artifact_dir {
+        if let Ok(meta) = std::fs::symlink_metadata(dir) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!(
+                    "Gemini session artifact path is not a safe directory: {}",
+                    dir.display()
+                ));
+            }
+            validate_session_artifacts_dir(dir)?;
+        }
+    }
     std::fs::remove_file(path).map_err(|e| {
         format!(
             "Failed to delete Gemini session file {}: {e}",
             path.display()
         )
     })?;
+    if let Some(dir) = artifact_dir {
+        if std::fs::symlink_metadata(&dir).is_ok() {
+            std::fs::remove_dir_all(&dir).map_err(|e| {
+                format!(
+                    "Failed to delete Gemini session artifacts {}: {e}",
+                    dir.display()
+                )
+            })?;
+        }
+    }
     Ok(true)
 }
 
@@ -286,6 +351,7 @@ fn parse_session_with_cwd(path: &Path, cwd: Option<String>) -> Option<SessionMet
         model: parsed.model,
         created_at: parsed.created_at,
         last_active_at: parsed.updated_at.or(parsed.created_at).or(source_mtime),
+        last_active_verified: parsed.updated_at.is_some(),
         source_path: Some(path.to_string_lossy().to_string()),
         resume_command: Some(format!("gemini --resume {session_id}")),
         archived: false,
@@ -399,5 +465,42 @@ mod tests {
         assert_eq!(parsed.messages.len(), 2);
         assert_eq!(parsed.messages[0].content, "new request");
         assert_eq!(parsed.unknown_records, 1);
+    }
+
+    #[test]
+    fn delete_session_removes_only_verified_session_artifacts() {
+        let root = tempdir().expect("tempdir");
+        let project = root.path().join("project");
+        let chats = project.join("chats");
+        fs::create_dir_all(&chats).expect("chats dir");
+        let path = chats.join("session-gem-1.json");
+        fs::write(
+            &path,
+            r#"{"sessionId":"gem-1","startTime":"2026-11-01T00:00:00Z","lastUpdated":"2026-11-01T00:00:03Z","messages":[]}"#,
+        )
+        .expect("chat file");
+        let session_artifacts = project.join("gem-1");
+        fs::create_dir_all(session_artifacts.join("plans")).expect("plans dir");
+        fs::write(session_artifacts.join("plans/plan.md"), "plan").expect("plan");
+        let shared_log = project.join("logs/shared.log");
+        fs::create_dir_all(shared_log.parent().unwrap()).expect("shared logs");
+        fs::write(&shared_log, "keep").expect("shared log");
+
+        assert!(delete_session(root.path(), &path, "gem-1").expect("delete gemini session"));
+        assert!(!path.exists());
+        assert!(!session_artifacts.exists());
+        assert!(shared_log.exists());
+
+        fs::write(
+            &path,
+            r#"{"sessionId":"gem-2","startTime":"2026-11-01T00:00:00Z","lastUpdated":"2026-11-01T00:00:03Z","messages":[]}"#,
+        )
+        .expect("chat file 2");
+        let unsafe_artifacts = project.join("gem-2");
+        fs::create_dir_all(unsafe_artifacts.join("plans")).expect("plans dir 2");
+        fs::write(unsafe_artifacts.join("unknown.bin"), "x").expect("unknown file");
+        assert!(delete_session(root.path(), &path, "gem-2").is_err());
+        assert!(path.exists());
+        assert!(unsafe_artifacts.exists());
     }
 }

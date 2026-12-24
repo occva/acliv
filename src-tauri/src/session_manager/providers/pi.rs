@@ -435,6 +435,29 @@ fn delete_session_for(
         )
     })?;
 
+    if provider_id == OMP_PROVIDER_ID {
+        if let (Some(parent), Some(stem)) = (path.parent(), path.file_stem()) {
+            let sidecar = parent.join(stem);
+            if let Ok(meta) = std::fs::symlink_metadata(&sidecar) {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "Refusing to delete OMP sidecar symlink: {}",
+                        sidecar.display()
+                    ));
+                }
+                if meta.is_dir() {
+                    std::fs::remove_dir_all(&sidecar).map_err(|e| {
+                        format!("Failed to delete OMP sidecar {}: {e}", sidecar.display())
+                    })?;
+                } else {
+                    std::fs::remove_file(&sidecar).map_err(|e| {
+                        format!("Failed to delete OMP sidecar {}: {e}", sidecar.display())
+                    })?;
+                }
+            }
+        }
+    }
+
     Ok(true)
 }
 
@@ -469,6 +492,151 @@ fn accumulate_pi_stats(stats: &mut PiStats, value: &Value) {
         None if value.get("role").is_some() || value.get("content").is_some() => {}
         _ => stats.unknown_records = stats.unknown_records.saturating_add(1),
     }
+}
+
+fn same_omp_parent(candidate: &str, parent_file: &Path) -> bool {
+    let candidate = Path::new(candidate);
+    if candidate == parent_file {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(candidate),
+        std::fs::canonicalize(parent_file),
+    ) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// Stable fingerprint of linked OMP task-subagent transcript content. Used by
+/// index-only cleanup exclusions so new subagent activity becomes visible.
+pub(crate) fn omp_subagent_fingerprint(parent_file: &Path) -> Result<String, String> {
+    let sidecar = parent_file.with_extension("");
+    if !sidecar.is_dir() {
+        return Ok("omp:none".to_string());
+    }
+    let mut entries = std::fs::read_dir(&sidecar)
+        .map_err(|err| format!("无法读取 OMP 边车目录 {}: {err}", sidecar.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| format!("无法读取 OMP 边车目录项 {}: {err}", sidecar.display()))?;
+    entries.sort_by_key(|entry| entry.file_name());
+
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mix = |bytes: &[u8], hash: &mut u64| {
+        for byte in bytes {
+            *hash ^= u64::from(*byte);
+            *hash = hash.wrapping_mul(0x100000001b3);
+        }
+    };
+    let mut count = 0_u64;
+    for entry in entries {
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|err| format!("无法读取 {}: {err}", path.display()))?;
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let (head, _) = read_head_tail_lines(&path, 8, 0)
+            .map_err(|err| format!("无法读取 {}: {err}", path.display()))?;
+        let mut linked = false;
+        for line in &head {
+            let Ok(value) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if value.get("type").and_then(Value::as_str) != Some("session") {
+                continue;
+            }
+            linked = value.get("forkTrigger").and_then(Value::as_str) == Some("task")
+                && value
+                    .get("parentSession")
+                    .and_then(Value::as_str)
+                    .is_some_and(|candidate| same_omp_parent(candidate, parent_file));
+            break;
+        }
+        if !linked {
+            continue;
+        }
+        count = count.saturating_add(1);
+        mix(entry.file_name().to_string_lossy().as_bytes(), &mut hash);
+        mix(&meta.len().to_le_bytes(), &mut hash);
+        let mut file = std::fs::File::open(&path)
+            .map_err(|err| format!("无法读取 {}: {err}", path.display()))?;
+        let mut buffer = [0_u8; 16 * 1024];
+        loop {
+            let read = std::io::Read::read(&mut file, &mut buffer)
+                .map_err(|err| format!("无法读取 {}: {err}", path.display()))?;
+            if read == 0 {
+                break;
+            }
+            mix(&buffer[..read], &mut hash);
+        }
+    }
+    Ok(format!("omp:{count}:{hash:016x}"))
+}
+
+/// omp stores task-subagent transcripts inside the parent session's artifact
+/// directory as `<parent-stem>/<agent>.jsonl` with `parentSession` +
+/// `forkTrigger: "task"` in the session header. Return their latest verified
+/// activity timestamp, if any, so the parent cleanup candidate keeps the whole
+/// group active while subagents are still working.
+pub(crate) fn omp_subagent_activity(parent_file: &Path) -> Result<Option<i64>, String> {
+    let sidecar = parent_file.with_extension("");
+    if !sidecar.is_dir() {
+        return Ok(None);
+    }
+    let mut entries = std::fs::read_dir(&sidecar)
+        .map_err(|err| format!("无法读取 OMP 边车目录 {}: {err}", sidecar.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| format!("无法读取 OMP 边车目录项 {}: {err}", sidecar.display()))?;
+    entries.sort_by_key(|entry| entry.file_name());
+
+    let mut latest: Option<i64> = None;
+    for entry in entries {
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(err) => return Err(format!("无法读取 {}: {err}", path.display())),
+        };
+        if !metadata.file_type().is_file() {
+            continue;
+        }
+        let (head, _) = read_head_tail_lines(&path, 8, 0)
+            .map_err(|err| format!("无法读取 {}: {err}", path.display()))?;
+        let mut linked_subagent = false;
+        for line in &head {
+            let Ok(value) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if value.get("type").and_then(Value::as_str) != Some("session") {
+                continue;
+            }
+            linked_subagent = value.get("forkTrigger").and_then(Value::as_str) == Some("task")
+                && value
+                    .get("parentSession")
+                    .and_then(Value::as_str)
+                    .is_some_and(|candidate| same_omp_parent(candidate, parent_file));
+            break;
+        }
+        if !linked_subagent {
+            continue;
+        }
+        let (_, tail) = read_head_tail_lines(&path, 0, 6)
+            .map_err(|err| format!("无法读取 {}: {err}", path.display()))?;
+        let child_last = tail
+            .iter()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find_map(|value| extract_pi_timestamp(&value))
+            .ok_or_else(|| format!("无法确定子代理最后活动时间: {}", path.display()))?;
+        latest = Some(latest.map_or(child_last, |current| current.max(child_last)));
+    }
+    Ok(latest)
 }
 
 fn parse_session(path: &Path, provider_id: &str) -> Option<SessionMeta> {
@@ -551,6 +719,7 @@ fn parse_session(path: &Path, provider_id: &str) -> Option<SessionMeta> {
         model,
         created_at,
         last_active_at,
+        last_active_verified: last_active_at.is_some(),
         source_path: Some(path.to_string_lossy().to_string()),
         resume_command,
         archived: false,
@@ -708,10 +877,53 @@ mod tests {
         )
         .expect("write session meta");
         fs::write(session_dir.join("changes.jsonl"), "{}\n").expect("write sidecar trace");
+        let child = session_dir.join("Reviewer.jsonl");
+        let child_lines = [
+            serde_json::json!({
+                "type": "session",
+                "id": "subagent-1",
+                "timestamp": "2026-06-01T01:00:00Z",
+                "parentSession": session.to_string_lossy(),
+                "forkTrigger": "task",
+                "cwd": "D:\\work"
+            }),
+            serde_json::json!({
+                "type": "message",
+                "id": "m1",
+                "timestamp": "2026-06-01T01:05:00Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "done"}]}
+            }),
+        ]
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+        fs::write(&child, format!("{child_lines}\n")).expect("write subagent transcript");
+        fs::write(
+            session_dir.join("Agent2.jsonl"),
+            concat!(
+                r#"{"type":"session","id":"other-child","parentSession":"/elsewhere/parent.jsonl","forkTrigger":"task"}"#,
+                "\n",
+                r#"{"timestamp":"2026-06-01T02:00:00Z"}"#,
+                "\n"
+            ),
+        )
+        .expect("write unlinked child");
+        let orphan_dir = project.join("orphan-sidecar");
+        fs::create_dir_all(&orphan_dir).expect("create orphan sidecar");
+        fs::write(
+            orphan_dir.join("Reviewer.jsonl"),
+            r#"{"type":"session","id":"orphan","parentSession":"/missing/parent.jsonl","forkTrigger":"task","timestamp":"2026-06-01T03:00:00Z"}"#,
+        )
+        .expect("write orphan subagent");
 
         let sessions = scan_sessions_for(OMP_PROVIDER_ID, dir.path().to_path_buf());
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].session_id, "session-a");
+        assert_eq!(
+            omp_subagent_activity(&session).expect("scan linked subagents"),
+            Some(1_780_275_900_000)
+        );
     }
 
     #[test]
@@ -804,6 +1016,7 @@ mod tests {
         assert_eq!(messages[2].parent_uuid.as_deref(), Some("root"));
     }
 
+
     #[test]
     fn parse_session_uses_session_id_and_cwd() {
         let dir = tempdir().expect("tempdir");
@@ -885,5 +1098,79 @@ mod tests {
         assert_eq!(stats.tokens_used, Some(42));
         let meta = parse_session(&path, PROVIDER_ID).expect("parse Pi metadata");
         assert!(!meta.scan_stats);
+    }
+
+    #[test]
+    fn parse_session_reads_tail_timestamp_after_large_multibyte_body() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("session.jsonl");
+        let huge_body = "中".repeat(6000);
+        let content = [
+            r#"{"type":"session","id":"omp-large","timestamp":"2026-11-30T08:30:43.165Z","cwd":"/work/Periodic"}"#.to_string(),
+            format!(r#"{{"type":"message","timestamp":"2026-11-30T09:00:00Z","message":{{"role":"user","content":[{{"type":"text","text":"{huge_body}"}}]}}}}"#),
+            r#"{"type":"message","timestamp":"2026-11-30T09:32:01.251Z","message":{"role":"assistant","content":[{"type":"text","text":"完成"}]}}"#.to_string(),
+        ]
+        .join("\n");
+        fs::write(&path, format!("{content}\n")).expect("write large OMP fixture");
+
+        let meta = parse_session(&path, OMP_PROVIDER_ID).expect("parse OMP metadata");
+        assert_eq!(meta.session_id, "omp-large");
+        assert_eq!(meta.last_active_at, Some(1_796_031_121_251));
+        assert!(meta.last_active_verified);
+    }
+
+    #[test]
+    fn omp_subagent_fingerprint_tracks_only_linked_child_content() {
+        let dir = tempdir().expect("tempdir");
+        let parent = dir.path().join("2026-05-01T00-00-00-000Z_omp-parent.jsonl");
+        fs::write(&parent, "{}\n").expect("parent file");
+        let sidecar = parent.with_extension("");
+        fs::create_dir_all(&sidecar).expect("sidecar dir");
+        let child = sidecar.join("Reviewer.jsonl");
+        let parent_text = parent.to_string_lossy().to_string();
+        fs::write(
+            &child,
+            format!(
+                "{}\n{}\n",
+                serde_json::json!({
+                    "type": "session",
+                    "id": "child-1",
+                    "parentSession": parent_text,
+                    "forkTrigger": "task"
+                }),
+                serde_json::json!({
+                    "type": "message",
+                    "id": "m1",
+                    "message": {"role": "assistant", "content": [{"type": "text", "text": "first"}]}
+                })
+            ),
+        )
+        .expect("child transcript");
+        let initial = omp_subagent_fingerprint(&parent).expect("fingerprint");
+        fs::write(
+            sidecar.join("Other.jsonl"),
+            r#"{"type":"session","id":"other","parentSession":"/other/parent.jsonl","forkTrigger":"task"}"#,
+        )
+        .expect("unlinked child");
+        assert_eq!(omp_subagent_fingerprint(&parent).unwrap(), initial);
+        fs::write(
+            &child,
+            format!(
+                "{}\n{}\n",
+                serde_json::json!({
+                    "type": "session",
+                    "id": "child-1",
+                    "parentSession": parent_text,
+                    "forkTrigger": "task"
+                }),
+                serde_json::json!({
+                    "type": "message",
+                    "id": "m2",
+                    "message": {"role": "assistant", "content": [{"type": "text", "text": "new activity"}]}
+                })
+            ),
+        )
+        .expect("append child activity");
+        assert_ne!(omp_subagent_fingerprint(&parent).unwrap(), initial);
     }
 }

@@ -103,6 +103,8 @@ export interface SearchIndexStatus {
     lastSuccessfulSyncAt?: string;
     lastErrorAt?: string;
     dbSizeBytes: number;
+    serverNowMs?: number;
+    serverTimezoneOffsetMinutes?: number;
     errorCount: number;
     sources: Array<{
         providerId: string;
@@ -208,6 +210,7 @@ export interface IndexedSession {
     hasToolUse: boolean;
     archived?: boolean;
     tokensUsed?: number | null;
+    sourceMissing?: boolean;
 }
 
 export interface IndexedProjectOption {
@@ -219,6 +222,79 @@ export interface IndexedProjectOption {
 export interface PagedIndexedSessionsResult {
     totalCount: number;
     items: IndexedSession[];
+}
+
+export interface HistoryCleanupScanRequest {
+    preset: '3m' | '6m' | '1y' | 'custom';
+    startDate?: string | null;
+    endDate?: string | null;
+    providerIds: string[];
+    projectPaths: string[];
+}
+
+export interface HistoryCleanupFile {
+    path: string;
+    sizeBytes: number;
+}
+
+export interface HistoryCleanupCandidate {
+    id: string;
+    providerId: string;
+    sessionId: string;
+    title?: string | null;
+    project: string;
+    projectName: string;
+    lastActiveAt?: number | null;
+    archived: boolean;
+    messageCount: number;
+    category: 'both' | 'index_only' | 'local_only' | 'unconfirmed' | string;
+    hasIndex: boolean;
+    hasLocal: boolean;
+    files: HistoryCleanupFile[];
+    fileCount: number;
+    fileSizeBytes: number;
+    fileDeleteSupported: boolean;
+    fileDeleteReason?: string | null;
+    skipReason?: string | null;
+    dependencies: string[];
+    selectableIndex: boolean;
+    selectableFiles: boolean;
+}
+
+export interface HistoryCleanupScanResult {
+    scanToken: string;
+    generatedAtMs: number;
+    rangeStartMs?: number | null;
+    rangeEndMs?: number | null;
+    timezoneOffsetMinutes: number;
+    checkedProviders: string[];
+    failedProviders: string[];
+    candidates: HistoryCleanupCandidate[];
+}
+
+export interface HistoryCleanupExecuteResult {
+    completedItems: number;
+    failedItems: number;
+    skippedItems: number;
+    deletedDbSessions: number;
+    deletedMessages: number;
+    deletedFiles: number;
+    deletedFileBytes: number;
+    excludedSessions: number;
+    dbSizeBefore: number;
+    dbSizeAfter: number;
+    items: Array<{
+        id: string;
+        providerId: string;
+        sessionId: string;
+        title?: string | null;
+        status: 'completed' | 'failed' | 'skipped' | 'pending_db' | string;
+        dbDeleted: boolean;
+        messagesDeleted: number;
+        filesDeleted: number;
+        fileBytesDeleted: number;
+        error?: string | null;
+    }>;
 }
 
 interface ApiResponse<T> {
@@ -300,6 +376,12 @@ interface BackendAdapter {
     refreshSearchIndex: () => Promise<RefreshSearchIndexResult>;
     getSearchIndexStatus: () => Promise<SearchIndexStatus>;
     hasSearchIndexChanges: () => Promise<SearchIndexChangeStatus>;
+    scanHistoryCleanup: (request: HistoryCleanupScanRequest) => Promise<HistoryCleanupScanResult>;
+    executeHistoryCleanup: (request: {
+        scanToken: string;
+        deleteFiles: boolean;
+        selectedIds: string[];
+    }) => Promise<HistoryCleanupExecuteResult>;
     deleteSession: (options: DeleteSessionOptions) => Promise<boolean>;
     getAppVersion: () => Promise<AppVersionInfo>;
     getLatestRelease: () => Promise<LatestReleaseInfo>;
@@ -491,6 +573,9 @@ const tauriAdapter: BackendAdapter = {
     refreshSearchIndex: () => invoke('refresh_search_index'),
     getSearchIndexStatus: () => invoke('get_search_index_status'),
     hasSearchIndexChanges: () => invoke('has_search_index_changes'),
+    scanHistoryCleanup: (request) => invoke('scan_history_cleanup', { request }),
+    executeHistoryCleanup: (request) =>
+        invoke('execute_history_cleanup', { request }),
     deleteSession: ({ providerId, sessionId, sourcePath }) =>
         invoke('delete_session', { providerId, sessionId, sourcePath }),
     getAppVersion: () => invoke('get_app_version'),
@@ -582,6 +667,16 @@ const webAdapter: BackendAdapter = {
         fetchApi('/api/search/index/status', { method: 'GET' }),
     hasSearchIndexChanges: () =>
         fetchApi('/api/search/index/changes', { method: 'GET' }),
+    scanHistoryCleanup: (request) =>
+        fetchApi('/api/history-cleanup/scan', {
+            method: 'POST',
+            body: JSON.stringify(request),
+        }),
+    executeHistoryCleanup: (request) =>
+        fetchApi('/api/history-cleanup/execute', {
+            method: 'POST',
+            body: JSON.stringify(request),
+        }),
     deleteSession: ({ providerId, sessionId, sourcePath }) =>
         fetchApi('/api/session/delete', {
             method: 'POST',
@@ -664,6 +759,20 @@ export async function listIndexedSessionsBySourcePaths(
     sourcePaths: string[],
 ): Promise<IndexedSession[]> {
     return getAdapter().listIndexedSessionsBySourcePaths(providerId, sourcePaths);
+}
+
+export async function scanHistoryCleanup(
+    request: HistoryCleanupScanRequest,
+): Promise<HistoryCleanupScanResult> {
+    return getAdapter().scanHistoryCleanup(request);
+}
+
+export async function executeHistoryCleanup(request: {
+    scanToken: string;
+    deleteFiles: boolean;
+    selectedIds: string[];
+}): Promise<HistoryCleanupExecuteResult> {
+    return getAdapter().executeHistoryCleanup(request);
 }
 
 export async function getIndexedSessionMessages(

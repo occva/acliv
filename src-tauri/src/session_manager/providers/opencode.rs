@@ -102,6 +102,7 @@ fn scan_database(path: &Path, source_rank: u8) -> Result<Vec<SessionMeta>, Strin
                 model,
                 created_at: row.created_at,
                 last_active_at: row.updated_at.or(row.created_at).or(source_mtime),
+                last_active_verified: row.updated_at.is_some(),
                 source_path: Some(virtual_source(path, &session_id)),
                 resume_command: Some(format!(
                     "{} session resume {session_id}",
@@ -763,23 +764,7 @@ pub fn delete_session(storage: &Path, path: &Path, session_id: &str) -> Result<b
         ));
     }
 
-    let mut message_files = Vec::new();
-    collect_json_files(path, &mut message_files);
-
-    let mut message_ids = Vec::new();
-    for message_path in &message_files {
-        let data = match std::fs::read_to_string(message_path) {
-            Ok(data) => data,
-            Err(_) => continue,
-        };
-        let value: Value = match serde_json::from_str(&data) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        if let Some(message_id) = value.get("id").and_then(Value::as_str) {
-            message_ids.push(message_id.to_string());
-        }
-    }
+    let message_ids = collect_message_ids_for_delete(path)?;
 
     for message_id in &message_ids {
         let part_dir = storage.join("part").join(message_id);
@@ -808,7 +793,7 @@ pub fn delete_session(storage: &Path, path: &Path, session_id: &str) -> Result<b
         )
     })?;
 
-    if let Some(session_file) = find_session_file(storage, session_id) {
+    for session_file in find_session_files(storage, session_id)? {
         remove_file_if_exists(&session_file).map_err(|e| {
             format!(
                 "Failed to delete OpenCode session file {}: {e}",
@@ -890,6 +875,7 @@ fn parse_session(storage: &Path, path: &Path) -> Option<SessionMeta> {
         model,
         created_at,
         last_active_at: updated_at.or(created_at),
+        last_active_verified: updated_at.is_some(),
         source_path: Some(source_path),
         resume_command: Some(format!("opencode session resume {session_id}")),
         archived: false,
@@ -1092,15 +1078,74 @@ fn collect_json_files(root: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-fn find_session_file(storage: &Path, session_id: &str) -> Option<PathBuf> {
+fn collect_json_files_strict(root: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    if !root.exists() {
+        return Ok(());
+    }
+    let meta = std::fs::symlink_metadata(root)
+        .map_err(|err| format!("Failed to inspect OpenCode path {}: {err}", root.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "OpenCode path is a symlink and cannot be cleaned safely: {}",
+            root.display()
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(format!(
+            "OpenCode expected a directory: {}",
+            root.display()
+        ));
+    }
+    let entries = std::fs::read_dir(root)
+        .map_err(|err| format!("Failed to read OpenCode directory {}: {err}", root.display()))?;
+    for entry in entries {
+        let entry = entry
+            .map_err(|err| format!("Failed to read OpenCode directory entry in {}: {err}", root.display()))?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|err| format!("Failed to inspect OpenCode path {}: {err}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "OpenCode path is a symlink and cannot be cleaned safely: {}",
+                path.display()
+            ));
+        }
+        if meta.is_dir() {
+            collect_json_files_strict(&path, files)?;
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn collect_message_ids_for_delete(root: &Path) -> Result<Vec<String>, String> {
+    let mut files = Vec::new();
+    collect_json_files_strict(root, &mut files)?;
+    let mut ids = Vec::new();
+    for path in files {
+        let data = std::fs::read_to_string(&path)
+            .map_err(|err| format!("Failed to read OpenCode message {}: {err}", path.display()))?;
+        let value: Value = serde_json::from_str(&data)
+            .map_err(|err| format!("Failed to parse OpenCode message {}: {err}", path.display()))?;
+        let id = value
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("OpenCode message is missing id: {}", path.display()))?;
+        ids.push(id.to_string());
+    }
+    Ok(ids)
+}
+
+pub(crate) fn find_session_files(storage: &Path, session_id: &str) -> Result<Vec<PathBuf>, String> {
     let session_root = storage.join("session");
     let mut files = Vec::new();
-    collect_json_files(&session_root, &mut files);
+    collect_json_files_strict(&session_root, &mut files)?;
     let expected = format!("{session_id}.json");
-
-    files
+    Ok(files
         .into_iter()
-        .find(|path| path.file_name().and_then(|name| name.to_str()) == Some(expected.as_str()))
+        .filter(|path| path.file_name().and_then(|name| name.to_str()) == Some(expected.as_str()))
+        .collect())
 }
 
 fn remove_file_if_exists(path: &Path) -> std::io::Result<()> {
@@ -1244,5 +1289,16 @@ mod tests {
         assert!(parse_session(storage, &session_file).is_some());
         let messages = load_legacy_messages(&message_dir).expect("load legacy storage");
         assert_eq!(messages[0].content, "legacy body");
+    }
+
+    #[test]
+    fn cleanup_message_discovery_rejects_malformed_json() {
+        let dir = tempdir().expect("tempdir");
+        let message_dir = dir.path().join("message/session-1");
+        std::fs::create_dir_all(&message_dir).unwrap();
+        let malformed = message_dir.join("m1.json");
+        std::fs::write(&malformed, "{").unwrap();
+        let err = collect_message_ids_for_delete(&message_dir).expect_err("malformed message");
+        assert!(err.contains("Failed to parse OpenCode message"));
     }
 }

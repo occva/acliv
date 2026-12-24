@@ -23,6 +23,9 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             tauri::async_runtime::spawn_blocking(terminal::installed_terminals);
+            if let Err(err) = search_index::migrate_index_on_startup() {
+                log::warn!("Failed to migrate search index on startup: {err}");
+            }
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -54,6 +57,8 @@ pub fn run() {
             get_indexed_session_messages,
             get_session_messages,
             delete_session,
+            scan_history_cleanup,
+            execute_history_cleanup,
             get_app_version,
             resume_targets,
             launch_session_terminal,

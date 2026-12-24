@@ -281,6 +281,7 @@ fn watch_loop(app_handle: AppHandle) -> Result<(), String> {
                         log::error!(
                             "Failed to load search index status after watcher refresh: {err}"
                         );
+                        let now = chrono::Local::now();
                         search_index::SearchIndexStatus {
                             db_path: crate::paths::get_search_db_path()
                                 .to_string_lossy()
@@ -294,6 +295,8 @@ fn watch_loop(app_handle: AppHandle) -> Result<(), String> {
                             last_successful_sync_at: None,
                             last_error_at: None,
                             db_size_bytes: 0,
+                            server_now_ms: now.timestamp_millis(),
+                            server_timezone_offset_minutes: now.offset().local_minus_utc() / 60,
                             error_count: result.error_sessions,
                             sources: Vec::new(),
                         }

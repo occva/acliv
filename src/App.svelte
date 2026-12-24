@@ -2,7 +2,7 @@
   import { onMount, onDestroy, tick } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
   import * as api from './lib/api';
-  import type { UpdateHandle, UpdateInfo } from './lib/updater';
+  import type { UpdateHandle } from './lib/updater';
   import { checkForUpdate, relaunchApp } from './lib/updater';
   import {
     getInitialLocale,
@@ -16,9 +16,9 @@
   import ToolCallGroup from './lib/components/ToolCallGroup.svelte';
   import { groupToolCallBlocks, isToolBlock, type MessageBlock } from './lib/toolCalls';
   import {
-    ArrowDownWideNarrow, ArrowLeft, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert,
-    Clock, Copy, Database, Folder, FolderOpen, FolderSearch, Inbox, Info, ListFilter,
-    Ellipsis, LoaderCircle, MessageSquare, Moon, Pencil, RotateCcw, RotateCw, Search, Settings,
+    ArrowDownWideNarrow, ArrowLeft, Bookmark, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert,
+    Clock, Copy, Folder, FolderOpen, FolderSearch, HardDrive, Inbox, Info, ListFilter,
+    Ellipsis, LoaderCircle, MessageSquare, Moon, Pencil, RotateCcw, RotateCw, Search, Settings2,
     Sun, Terminal, Trash2, X,
   } from '@lucide/svelte';
 
@@ -28,7 +28,7 @@
     providerId: string; sessionId: string; title?: string; summary?: string;
     projectDir?: string | null; cwd?: string | null; model?: string | null;
     createdAt?: number; lastActiveAt?: number; sourcePath?: string; resumeCommand?: string;
-    archived?: boolean; tokensUsed?: number;
+    archived?: boolean; tokensUsed?: number; sourceMissing?: boolean;
   }
   interface ProjectInfo { name: string; conversation_count: number; latest_date: string; }
   interface ConvSummary {
@@ -106,10 +106,11 @@
   type SearchTimeRange = typeof searchRanges[number];
   type SearchSort = 'relevance' | 'recent';
   const settingsPages = [
-      { id: 'general', label: 'index.general', icon: Settings },
-      { id: 'overview', label: 'index.overview', icon: Database },
+      { id: 'general', label: 'index.general', icon: Settings2 },
+      { id: 'overview', label: 'index.overview', icon: HardDrive },
+      { id: 'cleanup', label: 'index.history_cleanup', icon: Trash2 },
       { id: 'sessions', label: 'index.indexed_sessions', icon: MessageSquare },
-      { id: 'providers', label: 'index.provider_paths', icon: Folder },
+      { id: 'providers', label: 'index.provider_paths', icon: FolderOpen },
       { id: 'about', label: 'about.title', icon: Info },
   ] as const;
   type IndexModalTab = typeof settingsPages[number]['id'];
@@ -291,9 +292,10 @@
       createdAt: indexed.createdAt,
       lastActiveAt: indexed.lastActiveAt,
       sourcePath: indexed.sourcePath,
-      resumeCommand: indexed.resumeCommand,
+      resumeCommand: indexed.sourceMissing ? undefined : indexed.resumeCommand,
       archived: indexed.archived,
       tokensUsed: indexed.tokensUsed ?? undefined,
+      sourceMissing: indexed.sourceMissing,
     };
   }
 
@@ -398,6 +400,65 @@
   let isSearchModalOpen = $state(false);
   let isIndexModalOpen = $state(false);
   let indexModalTab = $state<IndexModalTab>('general');
+  const cleanupPresets = ['3m', '6m', '1y', 'custom'] as const;
+  type CleanupPreset = typeof cleanupPresets[number];
+  let cleanupPreset = $state<CleanupPreset>('1y');
+  let cleanupStartDate = $state('');
+  let cleanupEndDate = $state('');
+  let cleanupProviderIds = $state<string[]>([...sources]);
+  let cleanupProjectPaths = $state<string[]>([]);
+  let cleanupProjectOptions = $state<api.IndexedProjectOption[]>([]);
+  let cleanupDeleteFiles = $state(false);
+  let cleanupStep = $state<'filters' | 'results'>('filters');
+  let cleanupScan = $state<api.HistoryCleanupScanResult | null>(null);
+  let cleanupSelected = $state<Record<string, boolean>>({});
+  let cleanupExpanded = $state<Record<string, boolean>>({});
+  let cleanupOnlySelected = $state(false);
+  let cleanupScanning = $state(false);
+  let cleanupExecuting = $state(false);
+  let cleanupError = $state('');
+  let cleanupResult = $state<api.HistoryCleanupExecuteResult | null>(null);
+  let cleanupConfirmOpen = $state(false);
+  let cleanupDatePickerField = $state<'start' | 'end' | null>(null);
+  let cleanupCalendarMonth = $state(new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime());
+  let cleanupDatePickerPosition = $state({ left: 0, top: 0, width: 296 });
+  let cleanupAsyncEpoch = 0;
+  let cleanupDatePickerTrigger: HTMLElement | null = null;
+  const cleanupShowingResults = $derived(cleanupStep === 'results' && cleanupScan !== null);
+  const cleanupCalendarDays = $derived.by(() => {
+      const first = new Date(cleanupCalendarMonth);
+      const year = first.getFullYear();
+      const month = first.getMonth();
+      const leading = new Date(year, month, 1).getDay();
+      const total = Math.ceil((leading + new Date(year, month + 1, 0).getDate()) / 7) * 7;
+      return Array.from({ length: total }, (_, index) => {
+          const date = new Date(year, month, 1 - leading + index);
+          const iso = cleanupIsoDate(date);
+          return { iso, day: date.getDate(), inMonth: date.getMonth() === month };
+      });
+  });
+  const cleanupCalendarMonthLabel = $derived(
+      new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', { year: 'numeric', month: 'long' }).format(new Date(cleanupCalendarMonth)),
+  );
+  const cleanupCalendarWeekdays = $derived(
+      Array.from({ length: 7 }, (_, index) => new Intl.DateTimeFormat(
+          locale === 'zh' ? 'zh-CN' : 'en-US',
+          { weekday: 'short' },
+      ).format(new Date(2021, 7, 1 + index))),
+  );
+  const settingsHeader = $derived.by(() => {
+      const page = settingsPages.find(page => page.id === indexModalTab) ?? settingsPages[0];
+      if (indexModalTab === 'providers') {
+          return { title: t(page.label), subtitle: t(isWebMode ? 'index.web_server_paths' : 'index.desktop_paths') };
+      }
+      if (indexModalTab === 'cleanup') {
+          return {
+              title: t(cleanupShowingResults ? 'cleanup.select_title' : page.label),
+              subtitle: '',
+          };
+      }
+      return { title: t(page.label), subtitle: '' };
+  });
   let searchQuery = $state('');
   let searchResults = $state<SearchResultLocal[]>([]);
   let searchInput = $state<HTMLInputElement>();
@@ -406,6 +467,7 @@
   let searchIndexReady = $state(false);
   let searchIndexBootstrapping = $state(false);
   let searchIndexStatus = $state<api.SearchIndexStatus | null>(null);
+  let searchIndexStatusReceivedAt = 0;
   let providerPaths = $state<api.ProviderPathInfo[]>([]);
   let editingPath = $state<{ id: string; path: string } | null>(null);
   let pathMenu = $state<{ id: string; above: boolean; height: number } | null>(null);
@@ -476,12 +538,12 @@
   let appVersionInfo = $state<api.AppVersionInfo | null>(null);
   let latestRelease = $state<api.LatestReleaseInfo | null>(null);
   let webUpdateInfo = $state<api.AppUpdateCheckInfo | null>(null);
-  let desktopUpdateInfo = $state<UpdateInfo | null>(null);
   let desktopUpdateHandle = $state<UpdateHandle | null>(null);
   let updateDownloadedBytes = $state(0);
   let updateTotalBytes = $state(0);
   let updateStatus = $state<UpdateStatus>('idle');
   let updateError = $state<UiMessage | null>(null);
+  let updateErrorStage = $state<'check' | 'install' | null>(null);
   let authInitialized = $state(!isWebMode);
   let isAuthenticated = $state(!isWebMode);
   let showAuthCheckingCard = $state(false);
@@ -842,6 +904,7 @@
       lastSyncResult = Date.now();
       if (payload.status) {
         searchIndexStatus = payload.status;
+        searchIndexStatusReceivedAt = Date.now();
         searchIndexReady = payload.status.ready && payload.status.sessionsCount > 0;
       } else {
         searchIndexReady = (payload.indexedSessions ?? 0) > 0;
@@ -862,6 +925,7 @@
   async function refreshSearchIndexStatus() {
     try {
       searchIndexStatus = await api.getSearchIndexStatus();
+      searchIndexStatusReceivedAt = Date.now();
       searchIndexReady = searchIndexStatus.ready && searchIndexStatus.sessionsCount > 0;
       return searchIndexReady;
     } catch (e) {
@@ -1240,6 +1304,20 @@
     return sessions;
   }
 
+  function normalizeIndexedProjectOptions(items: api.IndexedProjectOption[]): api.IndexedProjectOption[] {
+      const byProject = new Map<string, api.IndexedProjectOption>();
+      for (const item of items) {
+          const existing = byProject.get(item.project);
+          if (existing) {
+              existing.sessionsCount += item.sessionsCount;
+              if (!existing.projectName && item.projectName) existing.projectName = item.projectName;
+          } else {
+              byProject.set(item.project, { ...item });
+          }
+      }
+      return [...byProject.values()];
+  }
+
   function currentIndexProviderFilter(): string | null {
     return indexLibraryProviderFilter === 'all' ? null : indexLibraryProviderFilter;
   }
@@ -1250,7 +1328,7 @@
 
   async function refreshIndexProjects() {
     try {
-      indexProjectOptions = await api.listIndexedProjects(currentIndexProviderFilter());
+      indexProjectOptions = normalizeIndexedProjectOptions(await api.listIndexedProjects(currentIndexProviderFilter()));
       if (
         indexLibraryProjectFilter !== 'all' &&
         !indexProjectOptions.some(project => project.project === indexLibraryProjectFilter)
@@ -2144,19 +2222,9 @@
       let abortedForUnauthorized = false;
 
       try {
-          const raw = await api.getSessionMessages(currentTarget.providerId, currentTarget.sourcePath);
-          const latestMessages: ConversationMessage[] = raw.map((msg, index) => ({
-              role: msg.role,
-              kind: msg.kind,
-              name: msg.name,
-              callId: msg.callId,
-              content: msg.content,
-              ts: msg.ts,
-              model: msg.model,
-              isError: msg.isError,
-              truncated: msg.truncated,
-              seq: index,
-          }));
+          const latestMessages: ConversationMessage[] = currentTarget.sourceMissing
+              ? await loadIndexedConversationMessages(currentTarget)
+              : await loadRawConversationMessages(currentTarget);
 
           messageCountCache = {
               ...messageCountCache,
@@ -2522,6 +2590,7 @@
   async function openIndexModal() {
       if (isIndexModalOpen) return;
       closeSearch();
+      resetCleanupWorkflow();
       indexModalTab = 'general';
       isIndexModalOpen = true;
       isOtherIndexSourcesExpanded = false;
@@ -2534,6 +2603,7 @@
   function closeIndexModal() {
       pathMenu = null;
       editingPath = null;
+      resetCleanupWorkflow();
       isIndexModalOpen = false;
       isIndexProviderDropdownOpen = false;
       isIndexProjectDropdownOpen = false;
@@ -2543,27 +2613,28 @@
       if (updateStatus === 'checking') return t('about.checking');
       if (updateStatus === 'updating') return t('about.updating');
       if (updateStatus === 'restarting') return t('about.restarting');
-      if (!isWebMode && updateStatus === 'available' && desktopUpdateInfo) {
-          return t('about.update_to', { version: `v${desktopUpdateInfo.availableVersion}` });
+      if (updateStatus === 'available' || updateStatus === 'current' || updateStatus === 'unknown') {
+          return t('about.recheck_updates');
       }
       return t('about.check_updates');
   }
 
+  function getUpdateProgressPercent(): number {
+      if (updateTotalBytes <= 0) return 0;
+      return Math.min(100, Math.round((updateDownloadedBytes / updateTotalBytes) * 100));
+  }
+
   function getUpdateProgressText(): string {
       if (updateTotalBytes <= 0 || updateStatus !== 'updating') return '';
-      const percent = Math.min(100, Math.round((updateDownloadedBytes / updateTotalBytes) * 100));
-      return t('about.update_progress', { percent });
+      return t('about.update_progress', { percent: getUpdateProgressPercent() });
   }
 
   async function checkForUpdates() {
       if (updateStatus === 'checking' || updateStatus === 'updating' || updateStatus === 'restarting') return;
-      if (!isWebMode && updateStatus === 'available' && desktopUpdateHandle) {
-          await installDesktopUpdate();
-          return;
-      }
 
       updateStatus = 'checking';
       updateError = null;
+      updateErrorStage = null;
       webUpdateInfo = null;
       updateDownloadedBytes = 0;
       updateTotalBytes = 0;
@@ -2590,7 +2661,6 @@
 
           const result = await checkForUpdate({ timeout: 30000 });
           if (result.status === 'available') {
-              desktopUpdateInfo = result.info;
               desktopUpdateHandle = result.update;
               latestRelease = {
                   version: result.info.availableVersion,
@@ -2600,7 +2670,6 @@
               };
               updateStatus = 'available';
           } else {
-              desktopUpdateInfo = null;
               desktopUpdateHandle = null;
               updateStatus = 'current';
               showFeedback(keyMessage('about.up_to_date'), 'success');
@@ -2609,6 +2678,7 @@
           console.error('Check update failed:', e);
           updateStatus = 'error';
           updateError = uiMessageFromError(e);
+          updateErrorStage = 'check';
           showFeedback(keyMessage('about.check_failed'), 'error');
       }
   }
@@ -2618,6 +2688,7 @@
 
       updateStatus = 'updating';
       updateError = null;
+      updateErrorStage = null;
       updateDownloadedBytes = 0;
       updateTotalBytes = 0;
 
@@ -2636,6 +2707,7 @@
           console.error('Install update failed:', e);
           updateStatus = 'error';
           updateError = uiMessageFromError(e);
+          updateErrorStage = 'install';
           showFeedback(keyMessage('about.update_failed'), 'error');
       }
   }
@@ -2647,16 +2719,410 @@
       );
   }
 
+  function cleanupCandidates(): api.HistoryCleanupCandidate[] {
+      return cleanupScan?.candidates ?? [];
+  }
+  function cleanupCategoryLabel(category: string): TranslationKey {
+      switch (category) {
+          case 'both': return 'cleanup.category.both';
+          case 'index_only': return 'cleanup.category.index_only';
+          case 'local_only': return 'cleanup.category.local_only';
+          default: return 'cleanup.category.unconfirmed';
+      }
+  }
+  function cleanupCanSelect(candidate: api.HistoryCleanupCandidate): boolean {
+      if (candidate.category === 'unconfirmed' || candidate.skipReason) return false;
+      if (cleanupDeleteFiles) {
+          return candidate.hasLocal ? candidate.selectableFiles : candidate.selectableIndex;
+      }
+      return candidate.selectableIndex;
+  }
+  function cleanupSelectedList(): api.HistoryCleanupCandidate[] {
+      return cleanupCandidates().filter(c => cleanupSelected[c.id]);
+  }
+  function cleanupSelectableList(): api.HistoryCleanupCandidate[] {
+      return cleanupCandidates().filter(cleanupCanSelect);
+  }
+  function cleanupBatchSelectableList(): api.HistoryCleanupCandidate[] {
+      return cleanupSelectableList().filter(candidate => candidate.category !== 'local_only');
+  }
+  function cleanupVisibleList(): api.HistoryCleanupCandidate[] {
+      const list = cleanupCandidates();
+      return cleanupOnlySelected ? list.filter(c => cleanupSelected[c.id]) : list;
+  }
+  function cleanupDependencyReady(): boolean {
+      const selected = cleanupSelectedList();
+      return selected.every(c => c.dependencies.every(dep => cleanupSelected[dep]));
+  }
+  function cleanupTotals() {
+      const selected = cleanupSelectedList();
+      const files = cleanupDeleteFiles ? selected.filter(c => c.hasLocal) : [];
+      return {
+          count: selected.length,
+          sessions: selected.filter(c => c.hasIndex).length,
+          messages: selected.filter(c => c.hasIndex).reduce((sum, c) => sum + c.messageCount, 0),
+          files: files.reduce((sum, c) => sum + c.fileCount, 0),
+          size: files.reduce((sum, c) => sum + c.fileSizeBytes, 0),
+      };
+  }
+  function cleanupTimeText(ms?: number | null): string {
+      if (!ms) return t('common.na');
+      return new Date(ms).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US', {
+          year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+      });
+  }
+  function cleanupRangeText(): string {
+      if (!cleanupScan) return '';
+      const start = cleanupScan.rangeStartMs ?? null;
+      const end = cleanupScan.rangeEndMs ?? null;
+      if (start && end) return `${cleanupTimeText(start)} → ${cleanupTimeText(end - 1)}`;
+      if (end) return `< ${cleanupTimeText(end)}`;
+      if (start) return `≥ ${cleanupTimeText(start)}`;
+      return t('common.na');
+  }
+  function cleanupTimezoneText(): string {
+      const minutes = cleanupScan?.timezoneOffsetMinutes
+          ?? searchIndexStatus?.serverTimezoneOffsetMinutes
+          ?? -new Date().getTimezoneOffset();
+      const sign = minutes >= 0 ? '+' : '-';
+      const abs = Math.abs(minutes);
+      return `UTC${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
+  }
+  async function resetCleanupBodyScroll() {
+      await tick();
+      if (indexModalTab !== 'cleanup') return;
+      document.querySelector<HTMLElement>('.settings-scope .settings-body')?.scrollTo({ top: 0 });
+  }
+  function resetCleanupWorkflow(options: { clearResult?: boolean } = {}) {
+      cleanupAsyncEpoch += 1;
+      cleanupStep = 'filters';
+      cleanupScan = null;
+      cleanupSelected = {};
+      cleanupExpanded = {};
+      cleanupOnlySelected = false;
+      cleanupConfirmOpen = false;
+      cleanupScanning = false;
+      cleanupDatePickerField = null;
+      cleanupDatePickerTrigger = null;
+      cleanupError = '';
+      if (options.clearResult !== false) cleanupResult = null;
+  }
+  async function cleanupBackToFilters() {
+      resetCleanupWorkflow();
+      await resetCleanupBodyScroll();
+  }
+  function cleanupResetPreview(clearResult = false) {
+      resetCleanupWorkflow({ clearResult });
+  }
+  function cleanupParseIsoDate(value: string): Date | null {
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+      if (!match) return null;
+      const year = Number(match[1]);
+      const month = Number(match[2]) - 1;
+      const day = Number(match[3]);
+      const date = new Date(year, month, day);
+      return date.getFullYear() === year && date.getMonth() === month && date.getDate() === day
+          ? date
+          : null;
+  }
+  function cleanupIsoDate(date: Date): string {
+      return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  }
+  function cleanupDateDisplay(value: string): string {
+      const date = cleanupParseIsoDate(value);
+      if (!date) return '';
+      return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', {
+          year: 'numeric', month: '2-digit', day: '2-digit',
+      }).format(date);
+  }
+  function cleanupServerTodayIso(): string {
+      const status = searchIndexStatus;
+      if (
+          status?.serverNowMs &&
+          typeof status.serverTimezoneOffsetMinutes === 'number' &&
+          searchIndexStatusReceivedAt > 0
+      ) {
+          const elapsed = Date.now() - searchIndexStatusReceivedAt;
+          const wall = new Date(
+              status.serverNowMs + elapsed + status.serverTimezoneOffsetMinutes * 60_000,
+          );
+          return `${wall.getUTCFullYear()}-${String(wall.getUTCMonth() + 1).padStart(2, '0')}-${String(wall.getUTCDate()).padStart(2, '0')}`;
+      }
+      return cleanupIsoDate(new Date());
+  }
+  function cleanupCloseDatePicker(restoreFocus = false) {
+      const trigger = cleanupDatePickerTrigger;
+      cleanupDatePickerField = null;
+      cleanupDatePickerTrigger = null;
+      if (restoreFocus && trigger) {
+          void tick().then(() => trigger.focus());
+      }
+  }
+  function cleanupOpenDatePicker(field: 'start' | 'end', target: HTMLElement) {
+      if (cleanupDatePickerField === field) {
+          cleanupCloseDatePicker(true);
+          return;
+      }
+      const rect = target.getBoundingClientRect();
+      const width = Math.min(296, window.innerWidth - 24);
+      const height = 326;
+      const left = Math.min(Math.max(12, rect.left), window.innerWidth - width - 12);
+      let top = rect.bottom + 6;
+      if (top + height > window.innerHeight - 12) {
+          top = Math.max(12, rect.top - height - 6);
+      }
+      const value = field === 'start' ? cleanupStartDate : cleanupEndDate;
+      const selected = cleanupParseIsoDate(value)
+          ?? cleanupParseIsoDate(cleanupServerTodayIso())
+          ?? new Date();
+      cleanupCalendarMonth = new Date(selected.getFullYear(), selected.getMonth(), 1).getTime();
+      cleanupDatePickerPosition = { left, top, width };
+      cleanupDatePickerTrigger = target;
+      cleanupDatePickerField = field;
+      const selectedIso = cleanupIsoDate(selected);
+      void tick().then(() => {
+          const picker = document.querySelector('[data-cleanup-date-picker]');
+          const day = picker?.querySelector<HTMLElement>(`[data-cleanup-date-day="${selectedIso}"]`)
+              ?? picker?.querySelector<HTMLElement>('[data-cleanup-date-day]:not(:disabled)');
+          day?.focus();
+      });
+  }
+  function cleanupFocusCalendarDay(iso: string) {
+      const date = cleanupParseIsoDate(iso);
+      if (!date) return;
+      cleanupCalendarMonth = new Date(date.getFullYear(), date.getMonth(), 1).getTime();
+      void tick().then(() => {
+          document.querySelector<HTMLElement>(`[data-cleanup-date-day="${iso}"]`)?.focus();
+      });
+  }
+  function cleanupHandleCalendarKeydown(event: KeyboardEvent, iso: string) {
+      const deltas: Record<string, number> = {
+          ArrowLeft: -1,
+          ArrowRight: 1,
+          ArrowUp: -7,
+          ArrowDown: 7,
+      };
+      const delta = deltas[event.key];
+      if (!delta) return;
+      event.preventDefault();
+      const date = cleanupParseIsoDate(iso);
+      if (!date) return;
+      date.setDate(date.getDate() + delta);
+      const targetIso = cleanupIsoDate(date);
+      if (targetIso <= cleanupServerTodayIso()) cleanupFocusCalendarDay(targetIso);
+  }
+  function cleanupShiftCalendarMonth(offset: number) {
+      const base = new Date(cleanupCalendarMonth);
+      cleanupCalendarMonth = new Date(base.getFullYear(), base.getMonth() + offset, 1).getTime();
+  }
+  function cleanupSelectDate(iso: string) {
+      if (iso > cleanupServerTodayIso()) return;
+      const trigger = cleanupDatePickerTrigger;
+      if (cleanupDatePickerField === 'start') {
+          cleanupStartDate = iso;
+          if (cleanupEndDate && cleanupEndDate < iso) cleanupEndDate = iso;
+      } else if (cleanupDatePickerField === 'end') {
+          cleanupEndDate = iso;
+          if (cleanupStartDate && cleanupStartDate > iso) cleanupStartDate = iso;
+      }
+      cleanupResetPreview(true);
+      if (trigger) void tick().then(() => trigger.focus());
+  }
+  function cleanupClearPickedDate() {
+      const trigger = cleanupDatePickerTrigger;
+      if (cleanupDatePickerField === 'start') cleanupStartDate = '';
+      else if (cleanupDatePickerField === 'end') cleanupEndDate = '';
+      cleanupResetPreview(true);
+      if (trigger) void tick().then(() => trigger.focus());
+  }
+  $effect(() => {
+      if (!cleanupDatePickerField || !isIndexModalOpen) return;
+      const close = () => {
+          cleanupCloseDatePicker(false);
+      };
+      const onPointerDown = (event: PointerEvent) => {
+          const element = event.target instanceof Element ? event.target : null;
+          if (element?.closest('[data-cleanup-date-trigger], [data-cleanup-date-picker]')) return;
+          close();
+      };
+      const onKeyDown = (event: KeyboardEvent) => {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          cleanupCloseDatePicker(true);
+      };
+      window.addEventListener('pointerdown', onPointerDown, true);
+      window.addEventListener('keydown', onKeyDown, true);
+      window.addEventListener('resize', close);
+      window.addEventListener('scroll', close, true);
+      return () => {
+          window.removeEventListener('pointerdown', onPointerDown, true);
+          window.removeEventListener('keydown', onKeyDown, true);
+          window.removeEventListener('resize', close);
+          window.removeEventListener('scroll', close, true);
+      };
+  });
+  function cleanupToggleProvider(id: string) {
+      cleanupProviderIds = cleanupProviderIds.includes(id)
+          ? cleanupProviderIds.filter(value => value !== id)
+          : [...cleanupProviderIds, id];
+      cleanupResetPreview(true);
+  }
+  function cleanupToggleProject(project: string) {
+      cleanupProjectPaths = cleanupProjectPaths.includes(project)
+          ? cleanupProjectPaths.filter(value => value !== project)
+          : [...cleanupProjectPaths, project];
+      cleanupResetPreview(true);
+  }
+  function cleanupToggleSelection(id: string) {
+      const candidate = cleanupCandidates().find(c => c.id === id);
+      if (!candidate || !cleanupCanSelect(candidate)) return;
+      const next = { ...cleanupSelected };
+      if (next[id]) delete next[id]; else next[id] = true;
+      cleanupSelected = next;
+  }
+  function cleanupSelectAll() {
+      const next: Record<string, boolean> = {};
+      for (const c of cleanupBatchSelectableList()) next[c.id] = true;
+      cleanupSelected = next;
+  }
+  function cleanupClearSelection() {
+      cleanupSelected = {};
+  }
+  function cleanupToggleExpanded(id: string) {
+      cleanupExpanded = { ...cleanupExpanded, [id]: !cleanupExpanded[id] };
+  }
+  async function cleanupLoadProjectOptions() {
+      const indexed = await api.listIndexedProjects().catch(() => []);
+      let localSessions: SessionMeta[] = [];
+      try {
+          localSessions = await api.listSessions();
+      } catch {
+          localSessions = [];
+      }
+      const merged = new Map<string, api.IndexedProjectOption>();
+      for (const option of normalizeIndexedProjectOptions(indexed)) {
+          merged.set(option.project, option);
+      }
+      for (const session of localSessions) {
+          const project = (session.cwd || session.projectDir || '').trim();
+          if (!project || merged.has(project)) continue;
+          merged.set(project, {
+              project,
+              projectName: baseName(project) || project,
+              sessionsCount: 1,
+          });
+      }
+      cleanupProjectOptions = [...merged.values()];
+  }
+  function cleanupSelectedScopeText(): string {
+      const selected = cleanupSelectedList();
+      const providers = [...new Set(selected.map(candidate => providerDisplayName(candidate.providerId)))];
+      const projects = [...new Set(selected.map(candidate => candidate.projectName || candidate.project).filter(Boolean))];
+      return [providers.join(', '), projects.join(', ')].filter(Boolean).join(' · ');
+  }
+  async function cleanupRunScan() {
+      if (cleanupScanning) return;
+      if (!cleanupProviderIds.length) {
+          cleanupError = t('cleanup.select_provider_required');
+          return;
+      }
+      if (cleanupPreset === 'custom') {
+          if (!cleanupEndDate) {
+              cleanupError = t('cleanup.custom_end_required');
+              return;
+          }
+          if (cleanupEndDate > cleanupServerTodayIso()) {
+              cleanupError = t('cleanup.custom_future_end');
+              return;
+          }
+      }
+      resetCleanupWorkflow();
+      const epoch = cleanupAsyncEpoch;
+      cleanupScanning = true;
+      try {
+          const scan = await api.scanHistoryCleanup({
+              preset: cleanupPreset,
+              startDate: cleanupPreset === 'custom' ? cleanupStartDate || null : null,
+              endDate: cleanupPreset === 'custom' ? cleanupEndDate || null : null,
+              providerIds: cleanupProviderIds,
+              projectPaths: cleanupProjectPaths,
+          });
+          if (epoch !== cleanupAsyncEpoch || indexModalTab !== 'cleanup' || !isIndexModalOpen) return;
+          cleanupScan = scan;
+          cleanupStep = 'results';
+          await resetCleanupBodyScroll();
+      } catch (error) {
+          if (epoch === cleanupAsyncEpoch && indexModalTab === 'cleanup' && isIndexModalOpen) {
+              cleanupError = t('cleanup.error_scan', { message: resolveMessage(uiMessageFromError(error)) });
+          }
+      } finally {
+          if (epoch === cleanupAsyncEpoch) cleanupScanning = false;
+      }
+  }
+  async function cleanupRunExecute() {
+      if (cleanupExecuting || !cleanupScan) return;
+      const selected = cleanupSelectedList();
+      if (!selected.length) {
+          cleanupError = t('cleanup.no_selection');
+          return;
+      }
+      if (!cleanupDependencyReady()) {
+          cleanupError = t('cleanup.dependency_warning');
+          return;
+      }
+      if (cleanupDeleteFiles && selected.some(c => c.hasLocal && !c.fileDeleteSupported)) {
+          cleanupError = t('cleanup.file_unsupported');
+          return;
+      }
+      const selectedIds = selected.map(candidate => candidate.id);
+      const selectedIdSet = new Set(selectedIds);
+      const currentConversationId = currentConversation
+          ? `${currentConversation.source_type || ''}:${currentConversation.session_id || ''}`
+          : null;
+      const epoch = cleanupAsyncEpoch;
+      cleanupExecuting = true;
+      cleanupError = '';
+      try {
+          const result = await api.executeHistoryCleanup({
+              scanToken: cleanupScan.scanToken,
+              deleteFiles: cleanupDeleteFiles,
+              selectedIds,
+          });
+          cleanupResult = result;
+          resetCleanupWorkflow({ clearResult: false });
+          await resetCleanupBodyScroll();
+          if (currentConversationId && selectedIdSet.has(currentConversationId)) {
+              goToConversationList('replace');
+          }
+          await refreshSearchIndexStatus();
+          const sessions = await loadSessionInventory(searchIndexReady);
+          applyLoadedSessions(sessions);
+      } catch (error) {
+          cleanupConfirmOpen = false;
+          if (epoch === cleanupAsyncEpoch) {
+              cleanupError = t('cleanup.error_execute', { message: resolveMessage(uiMessageFromError(error)) });
+          }
+      } finally {
+          cleanupExecuting = false;
+      }
+  }
   async function setIndexModalTab(tab: IndexModalTab) {
       if (tab === indexModalTab) return;
       pathMenu = null;
       editingPath = null;
+      if (indexModalTab === 'cleanup') resetCleanupWorkflow();
+      cleanupConfirmOpen = false;
       indexModalTab = tab;
       if (tab === 'sessions') {
           await refreshIndexLibrary(false, true);
       } else if (tab === 'providers') {
           isOtherProviderPathsExpanded = false;
           await refreshProviderPaths();
+      } else if (tab === 'cleanup') {
+          resetCleanupWorkflow();
+          await cleanupLoadProjectOptions();
+          await resetCleanupBodyScroll();
       } else if (tab === 'about' && !appVersionInfo) {
           await loadAppVersionInfo();
       }
@@ -2741,6 +3207,10 @@
 
   function closeEscapeTarget(options: { allowNavigation?: boolean } = {}): boolean {
       const allowNavigation = options.allowNavigation ?? true;
+      if (isIndexModalOpen && cleanupConfirmOpen) {
+          if (!cleanupExecuting) cleanupConfirmOpen = false;
+          return true;
+      }
       if (isSourceDropdownOpen) {
           closeSourceDropdown();
           return true;
@@ -2776,7 +3246,11 @@
   }
 
   function handleGlobalKeydown(e: KeyboardEvent) {
-      if (deleteTarget || document.querySelector('.mermaid-image-modal')) {
+      if (
+          deleteTarget ||
+          (isIndexModalOpen && cleanupConfirmOpen) ||
+          document.querySelector('.mermaid-image-modal')
+      ) {
           return;
       }
 
@@ -3148,7 +3622,7 @@
                      type="button">
                     <span class="flex min-w-0 flex-1 items-center gap-2">
                         <span class="inline-flex shrink-0 items-center justify-center text-secondary-foreground" aria-hidden="true">
-                            <Folder size={15} />
+                            <FolderOpen size={15} class="stroke-2" />
                         </span>
                         <span class="truncate font-medium text-foreground">{getProjectListLabel(project.name)}</span>
                     </span>
@@ -3185,7 +3659,7 @@
             </div>
 
             <div class="shrink-0 px-2 pb-2 pt-3 text-xs font-medium text-muted-foreground">{t('common.provider')}</div>
-            <div class="flex min-h-0 flex-[0_1_auto] flex-col gap-0.5 overflow-y-auto overscroll-contain">
+            <div class="-mr-3 flex min-h-0 flex-[0_1_auto] flex-col gap-0.5 overflow-y-auto overscroll-contain pr-3">
                 {#each primarySourceOptions() as src}
                     <button
                         class={cn('flex min-h-9 w-full shrink-0 cursor-pointer items-center gap-2 truncate rounded-sm border-none px-2 py-1 text-left text-base transition-colors duration-150', currentSource === src ? 'bg-selection text-foreground' : 'bg-transparent text-foreground hover:bg-hover')}
@@ -3234,7 +3708,7 @@
             </div>
             <div class="mt-2 grid shrink-0 grid-cols-2 gap-2 border-t border-divider pt-2">
                 <button
-                    class="relative flex min-h-8 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-sm border-0 bg-muted px-2 text-sm text-secondary-foreground hover:bg-hover hover:text-foreground"
+                    class="relative flex min-h-8 min-w-0 cursor-pointer items-center justify-center gap-2.5 rounded-[10px] border-0 bg-muted px-2.5 text-[14px] leading-5 text-secondary-foreground hover:bg-hover hover:text-foreground"
                     onclick={() => {
                         closeSourceDropdown();
                         void openIndexModal();
@@ -3242,15 +3716,15 @@
                     type="button"
                     role="menuitem"
                 >
-                    <span class="inline-flex shrink-0 items-center justify-center leading-none [&_svg]:size-4" aria-hidden="true"><Settings size={16} /></span>
+                    <span class="inline-flex shrink-0 items-center justify-center leading-none [&_svg]:size-4" aria-hidden="true"><Settings2 size={16} class="stroke-2" /></span>
                     <span class="min-w-0 truncate">{t('index.title')}</span>
                 </button>
-                <button class="relative flex min-h-8 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-sm border-0 bg-muted px-2 text-sm text-secondary-foreground hover:bg-hover hover:text-foreground" onclick={toggleTheme} type="button" role="menuitem">
+                <button class="relative flex min-h-8 min-w-0 cursor-pointer items-center justify-center gap-2.5 rounded-[10px] border-0 bg-muted px-2.5 text-[14px] leading-5 text-secondary-foreground hover:bg-hover hover:text-foreground" onclick={toggleTheme} type="button" role="menuitem">
                     <span class="inline-flex shrink-0 items-center justify-center leading-none [&_svg]:size-4" aria-hidden="true">
                         {#if theme === 'light'}
-                            <Moon size={18} />
+                            <Moon size={16} class="stroke-2" />
                         {:else}
-                            <Sun size={18} />
+                            <Sun size={16} class="stroke-2" />
                         {/if}
                     </span>
                     <span class="min-w-0 truncate">{t('common.theme.toggle')}</span>
@@ -3270,7 +3744,7 @@
                 <strong class="max-w-full truncate text-base leading-[1.4] font-semibold text-foreground">{sourceLabel}</strong>
                 <small class="max-w-full truncate text-xs leading-[1.4] font-normal text-muted-foreground">{t('common.count.sessions', { count: stats.conversations_count })} · {t('common.count.messages', { count: stats.messages_count })}</small>
             </span>
-            <span class={cn('shrink-0 transition-transform duration-200', isSourceDropdownOpen && 'rotate-180')}><ChevronDown size={16} /></span>
+            <span class={cn('shrink-0 transition-transform duration-200', isSourceDropdownOpen && 'rotate-180')}><ChevronDown size={16} class="stroke-2" /></span>
         </button>
       </div>
     </div>
@@ -3331,6 +3805,9 @@
                 <ArrowLeft size={16} />
             </button>
               <h2 class="min-w-0 flex-1 truncate text-lg font-medium text-foreground" title={selectedSession ? sessionTitle(selectedSession) : currentConversation?.title || t('common.conversation')}>{selectedSession ? sessionTitle(selectedSession) : currentConversation?.title || t('common.conversation')}</h2>
+              {#if selectedSession?.sourceMissing}
+                  <span class="shrink-0 rounded-[4px] bg-muted px-1.5 py-0.5 text-[10px] leading-none text-secondary-foreground" title={t('detail.source_missing_hint')}>{t('detail.source_missing_badge')}</span>
+              {/if}
              {#if currentConversation}
                  <div class="ml-auto flex shrink-0 items-center gap-2">
                      <button
@@ -3731,17 +4208,17 @@
   {/if}
 
   <div
-      class={cn('fixed inset-0 z-[2050] justify-center bg-black/30 p-5 light:bg-black/20 max-sm:p-3', isIndexModalOpen ? 'flex items-center' : 'hidden')}
+      class={cn('fixed inset-0 z-[2050] justify-center bg-black/30 p-4 light:bg-black/20 max-sm:p-3', isIndexModalOpen ? 'flex items-center' : 'hidden')}
       role="presentation"
       onclick={handleIndexModalBackdropClick}
   >
-      <div bind:this={settingsDialog} class="chrome-scope settings-scope grid h-[min(600px,calc(100dvh-40px))] w-full max-w-[840px] animate-modal grid-cols-[160px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-xl border border-border bg-background text-base text-foreground shadow-lg outline-none max-sm:h-[min(620px,calc(100dvh-24px))] max-sm:grid-cols-1 max-sm:grid-rows-[auto_minmax(0,1fr)]" role="dialog" aria-modal="true" aria-label={t('index.title')} tabindex="-1">
-          <aside class="flex min-h-0 flex-col border-r border-border bg-sidebar max-sm:border-r-0 max-sm:border-b">
-              <h3 class="px-5 pt-6 pb-4 text-[16px] font-semibold leading-6 max-sm:hidden">{t('index.title')}</h3>
-              <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-2 max-sm:flex-row max-sm:gap-1 max-sm:overflow-x-auto max-sm:overflow-y-hidden max-sm:p-2" aria-label={t('index.title')}>
+      <div bind:this={settingsDialog} class="chrome-scope settings-scope grid h-[min(700px,calc(100dvh-32px))] w-full max-w-[960px] animate-modal grid-cols-[200px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-xl border border-border bg-background text-base text-foreground shadow-lg outline-none max-sm:h-[min(620px,calc(100dvh-24px))] max-sm:grid-cols-1 max-sm:grid-rows-[auto_minmax(0,1fr)]" role="dialog" aria-modal="true" aria-label={t('index.title')} tabindex="-1">
+          <aside class="flex min-h-0 flex-col border-r border-border bg-background max-sm:border-r-0 max-sm:border-b">
+              <h3 class="flex h-10 shrink-0 items-center px-5 text-[14px] leading-6 font-medium max-sm:hidden">{t('index.title')}</h3>
+              <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 pb-2.5 max-sm:flex-row max-sm:gap-1 max-sm:overflow-x-auto max-sm:overflow-y-hidden max-sm:p-2" aria-label={t('index.title')}>
                   {#each settingsPages as page}
-                      <button class={cn('flex h-8 min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-[14px] transition-colors max-sm:text-[13px]', page.id === 'about' && 'sm:mt-auto', indexModalTab === page.id ? 'bg-selection font-medium text-foreground' : 'hover:bg-hover')} aria-current={indexModalTab === page.id ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab(page.id)}>
-                          <span class="inline-flex size-[18px] items-center justify-center max-sm:hidden"><page.icon size={15} /></span>
+                      <button class={cn('flex h-8 min-w-0 shrink-0 cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 text-[14px] leading-5 transition-colors max-sm:text-[13px]', page.id === 'about' && 'sm:mt-auto', indexModalTab === page.id ? 'bg-muted font-medium text-foreground' : 'text-foreground hover:bg-muted')} aria-current={indexModalTab === page.id ? 'page' : undefined} type="button" onclick={() => void setIndexModalTab(page.id)}>
+                          <span class="inline-flex size-4 items-center justify-center max-sm:hidden"><page.icon size={16} class="stroke-2" /></span>
                           <span class="truncate">{t(page.label)}</span>
                       </button>
                   {/each}
@@ -3750,9 +4227,9 @@
           <div class="flex min-h-0 min-w-0 flex-col overflow-hidden bg-background">
               <header class="flex shrink-0 items-start justify-between gap-3 px-6 pt-6 pb-4 max-sm:px-4 max-sm:pt-4 max-sm:pb-3">
                   <div class="min-w-0">
-                      <h4 class="text-[18px] font-semibold leading-6 tracking-[-0.01em]">{t(settingsPages.find(page => page.id === indexModalTab)!.label)}</h4>
-                      {#if indexModalTab === 'providers'}
-                          <p class="mt-1 text-xs text-secondary-foreground">{t(isWebMode ? 'index.web_server_paths' : 'index.desktop_paths')}</p>
+                      <h4 class="text-[18px] font-semibold leading-6 tracking-[-0.01em]">{settingsHeader.title}</h4>
+                      {#if settingsHeader.subtitle}
+                          <p class="mt-1 text-xs text-secondary-foreground">{settingsHeader.subtitle}</p>
                       {/if}
                   </div>
                   <button class="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-secondary-foreground transition-colors hover:bg-muted hover:text-foreground" onclick={closeIndexModal} type="button" aria-label={t('actions.close')} title={t('actions.close')}><X size={15} /></button>
@@ -3855,7 +4332,448 @@
                       <button class="settings-action" type="button" onclick={() => runSearchIndexAction('rebuild')} disabled={isIndexActionRunning}>
                           {t('actions.rebuild')}
                       </button>
+                      <button class="settings-action" type="button" onclick={() => void setIndexModalTab('cleanup')}>
+                          {t('index.history_cleanup')}
+                      </button>
                   </div>
+              </div>
+          {:else if indexModalTab === 'cleanup'}
+              <div class="settings-body !gap-4">
+                  {#if cleanupShowingResults}
+                      <div class="sticky top-0 z-20 -mx-6 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background/95 px-6 py-2.5 backdrop-blur max-sm:-mx-4 max-sm:px-4">
+                          <button class="settings-action h-8" type="button" onclick={() => void cleanupBackToFilters()}>
+                              <ArrowLeft size={13} /> {t('cleanup.back_to_filters')}
+                          </button>
+                          <span class="text-right text-[11px] leading-[1.45] text-secondary-foreground" title={`${t('cleanup.timezone')}: ${cleanupTimezoneText()}`}>
+                              {t('cleanup.range_label')} {cleanupRangeText()}
+                          </span>
+                      </div>
+                  {/if}
+                  {#if !cleanupShowingResults}
+                      <section class="settings-group divide-y divide-border overflow-hidden">
+                          <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2">
+                              <span class="text-[14px] leading-5">{t('cleanup.time_range')}</span>
+                              <div class="grid grid-cols-4 rounded-sm border border-border bg-muted p-0.5" role="group" aria-label={t('cleanup.time_range')}>
+                                  {#each cleanupPresets as preset}
+                                      <button
+                                          class={cn('cursor-pointer rounded-[6px] border border-transparent px-2.5 py-1 text-center text-[13px] leading-5 transition-colors', cleanupPreset === preset ? 'border-border bg-background font-medium text-foreground shadow-[0_1px_1px_rgba(0,0,0,0.04)]' : 'text-secondary-foreground hover:text-foreground')}
+                                          type="button"
+                                          aria-pressed={cleanupPreset === preset}
+                                          onclick={() => { cleanupPreset = preset; cleanupResetPreview(true); }}
+                                      >
+                                          {t(`cleanup.preset.${preset}`)}
+                                      </button>
+                                  {/each}
+                              </div>
+                          </div>
+                          {#if cleanupPreset === 'custom'}
+                              <div class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2.5 px-4 py-2.5 max-sm:grid-cols-1">
+                                  <div class="flex min-w-0 items-center gap-2 text-[13px]">
+                                      <span class="shrink-0 text-secondary-foreground">{t('cleanup.start_date')}</span>
+                                      <button
+                                          class={cn('flex h-8 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-[6px] border border-border bg-muted px-2.5 text-left text-[13px] text-foreground transition-colors hover:border-border-light', cleanupDatePickerField === 'start' && 'border-border-light bg-background')}
+                                          type="button"
+                                          data-cleanup-date-trigger
+                                          aria-haspopup="dialog"
+                                          aria-expanded={cleanupDatePickerField === 'start'}
+                                          aria-label={`${t('cleanup.start_date')}: ${cleanupStartDate ? cleanupDateDisplay(cleanupStartDate) : t('cleanup.select_date')}`}
+                                          onclick={(event) => cleanupOpenDatePicker('start', event.currentTarget)}
+                                      >
+                                          <span class={cn('truncate tabular-nums', !cleanupStartDate && 'text-secondary-foreground')}>{cleanupStartDate ? cleanupDateDisplay(cleanupStartDate) : t('cleanup.select_date')}</span>
+                                          <CalendarDays size={14} class="shrink-0 text-secondary-foreground" aria-hidden="true" />
+                                      </button>
+                                  </div>
+                                  <span class="text-xs text-secondary-foreground max-sm:hidden" aria-hidden="true">→</span>
+                                  <div class="flex min-w-0 items-center gap-2 text-[13px]">
+                                      <span class="shrink-0 text-secondary-foreground">{t('cleanup.end_date')}</span>
+                                      <button
+                                          class={cn('flex h-8 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-[6px] border border-border bg-muted px-2.5 text-left text-[13px] text-foreground transition-colors hover:border-border-light', cleanupDatePickerField === 'end' && 'border-border-light bg-background')}
+                                          type="button"
+                                          data-cleanup-date-trigger
+                                          aria-haspopup="dialog"
+                                          aria-expanded={cleanupDatePickerField === 'end'}
+                                          aria-label={`${t('cleanup.end_date')}: ${cleanupEndDate ? cleanupDateDisplay(cleanupEndDate) : t('cleanup.select_date')}`}
+                                          onclick={(event) => cleanupOpenDatePicker('end', event.currentTarget)}
+                                      >
+                                          <span class={cn('truncate tabular-nums', !cleanupEndDate && 'text-secondary-foreground')}>{cleanupEndDate ? cleanupDateDisplay(cleanupEndDate) : t('cleanup.select_date')}</span>
+                                          <CalendarDays size={14} class="shrink-0 text-secondary-foreground" aria-hidden="true" />
+                                      </button>
+                                  </div>
+                              </div>
+                          {/if}
+                      </section>
+
+                      <section>
+                          <h5 class="mb-2 px-1 text-xs font-medium text-secondary-foreground">{t('cleanup.scope')}</h5>
+                          <div class="settings-group divide-y divide-border overflow-hidden">
+                              <details class="group">
+                                  <summary class="flex min-h-11 cursor-pointer select-none items-center justify-between gap-3 px-4 py-2 text-[14px] leading-5">
+                                      <span>{t('cleanup.providers')}</span>
+                                      <span class="inline-flex items-center gap-1 text-xs text-secondary-foreground">
+                                          {#if cleanupProviderIds.length === sources.length}
+                                              {t('cleanup.all_sources')}
+                                          {:else}
+                                              {t('cleanup.selected_sources', { count: cleanupProviderIds.length })}
+                                          {/if}
+                                          <ChevronDown size={13} class="transition-transform group-open:rotate-180" />
+                                      </span>
+                                  </summary>
+                                  <div class="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto overscroll-contain px-4 pb-3">
+                                      <button
+                                          class={cn('inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border px-2 text-[12px] transition-colors', cleanupProviderIds.length === sources.length ? 'border-border bg-background font-medium text-foreground' : 'border-transparent bg-muted/65 text-secondary-foreground hover:bg-hover hover:text-foreground')}
+                                          type="button"
+                                          role="checkbox"
+                                          aria-checked={cleanupProviderIds.length === sources.length}
+                                          onclick={() => { cleanupProviderIds = [...sources]; cleanupResetPreview(true); }}
+                                      >
+                                          {#if cleanupProviderIds.length === sources.length}<Check size={11} />{/if}
+                                          {t('cleanup.all_sources')}
+                                      </button>
+                                      {#each sources as provider}
+                                          {@const selected = cleanupProviderIds.includes(provider)}
+                                          <button
+                                              class={cn('inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border px-2 text-[12px] transition-colors', selected ? 'border-border bg-background font-medium text-foreground' : 'border-transparent bg-muted/65 text-secondary-foreground hover:bg-hover hover:text-foreground')}
+                                              type="button"
+                                              role="checkbox"
+                                              aria-checked={selected}
+                                              onclick={() => cleanupToggleProvider(provider)}
+                                          >
+                                              {#if selected}<Check size={11} />{/if}
+                                              <img class="size-3.5 object-contain" src={providerIconSrc(provider)} alt="" />
+                                              {providerDisplayName(provider)}
+                                          </button>
+                                      {/each}
+                                  </div>
+                              </details>
+                              <details class="group">
+                                  <summary class="flex min-h-11 cursor-pointer select-none items-center justify-between gap-3 px-4 py-2 text-[14px] leading-5">
+                                      <span>{t('cleanup.projects')}</span>
+                                      <span class="inline-flex items-center gap-1 text-xs text-secondary-foreground">
+                                          {#if cleanupProjectPaths.length === 0}
+                                              {t('cleanup.all_projects')}
+                                          {:else}
+                                              {t('cleanup.selected_projects', { count: cleanupProjectPaths.length })}
+                                          {/if}
+                                          <ChevronDown size={13} class="transition-transform group-open:rotate-180" />
+                                      </span>
+                                  </summary>
+                                  <div class="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto overscroll-contain px-4 pb-3">
+                                      <button
+                                          class={cn('inline-flex h-7 max-w-full cursor-pointer items-center gap-1 rounded-[6px] border px-2 text-[12px] transition-colors', cleanupProjectPaths.length === 0 ? 'border-border bg-background font-medium text-foreground' : 'border-transparent bg-muted/65 text-secondary-foreground hover:bg-hover hover:text-foreground')}
+                                          type="button"
+                                          role="checkbox"
+                                          aria-checked={cleanupProjectPaths.length === 0}
+                                          onclick={() => { cleanupProjectPaths = []; cleanupResetPreview(true); }}
+                                      >
+                                          {#if cleanupProjectPaths.length === 0}<Check size={11} />{/if}
+                                          {t('cleanup.all_projects')}
+                                      </button>
+                                      {#each cleanupProjectOptions as project (project.project)}
+                                          {@const selected = cleanupProjectPaths.includes(project.project)}
+                                          <button
+                                              class={cn('inline-flex h-7 max-w-[220px] cursor-pointer items-center gap-1 truncate rounded-[6px] border px-2 text-[12px] transition-colors', selected ? 'border-border bg-background font-medium text-foreground' : 'border-transparent bg-muted/65 text-secondary-foreground hover:bg-hover hover:text-foreground')}
+                                              type="button"
+                                              role="checkbox"
+                                              aria-checked={selected}
+                                              title={project.project}
+                                              onclick={() => cleanupToggleProject(project.project)}
+                                          >
+                                              {#if selected}<Check size={11} class="shrink-0" />{/if}
+                                              <span class="truncate">{project.projectName}</span>
+                                          </button>
+                                      {/each}
+                                  </div>
+                              </details>
+                          </div>
+                      </section>
+
+                      <section>
+                          <h5 class="mb-2 px-1 text-xs font-medium text-secondary-foreground">{t('cleanup.delete_location')}</h5>
+                          <div class="settings-group divide-y divide-border overflow-hidden" role="radiogroup" aria-label={t('cleanup.delete_location')}>
+                              <button class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-4 px-4 py-2 text-left transition-colors hover:bg-hover" type="button" role="radio" aria-checked={!cleanupDeleteFiles} onclick={() => { cleanupDeleteFiles = false; cleanupResetPreview(true); }}>
+                                  <span class="text-[14px] leading-5">{t('cleanup.index_only')}</span>
+                                  <span class={cn('flex size-5 shrink-0 items-center justify-center rounded-full border transition-colors', !cleanupDeleteFiles ? 'border-primary' : 'border-border-light')}>
+                                      {#if !cleanupDeleteFiles}<span class="size-2 rounded-full bg-primary"></span>{/if}
+                                  </span>
+                              </button>
+                              <button class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-4 px-4 py-2 text-left transition-colors hover:bg-hover" type="button" role="radio" aria-checked={cleanupDeleteFiles} onclick={() => { cleanupDeleteFiles = true; cleanupResetPreview(true); }}>
+                                  <span class="text-[14px] leading-5">{t('cleanup.index_and_files')}</span>
+                                  <span class={cn('flex size-5 shrink-0 items-center justify-center rounded-full border transition-colors', cleanupDeleteFiles ? 'border-primary' : 'border-border-light')}>
+                                      {#if cleanupDeleteFiles}<span class="size-2 rounded-full bg-primary"></span>{/if}
+                                  </span>
+                              </button>
+                          </div>
+                          {#if cleanupDeleteFiles}
+                              <p class="px-1 text-[11px] leading-4 text-accent-red">{t('cleanup.delete_files_warning')}</p>
+                          {/if}
+                      </section>
+
+                      <div class="flex flex-wrap items-center gap-2">
+                          <button class="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] bg-foreground px-3 text-[12px] font-medium text-background transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45" type="button" onclick={() => void cleanupRunScan()} disabled={cleanupScanning}>
+                              {#if cleanupScanning}<LoaderCircle size={13} class="animate-spin" />{:else}<Search size={13} />{/if}
+                              {t(cleanupScanning ? 'cleanup.scanning' : 'cleanup.scan_action')}
+                          </button>
+                      </div>
+                  {/if}
+                  {#if cleanupDatePickerField}
+                      {@const pickerSelected = cleanupDatePickerField === 'start' ? cleanupStartDate : cleanupEndDate}
+                      {@const pickerToday = cleanupServerTodayIso()}
+                      <div
+                          class="fixed z-[2090] rounded-[10px] border border-border bg-background p-1 shadow-lg"
+                          data-cleanup-date-picker
+                          role="dialog"
+                          aria-modal="false"
+                          aria-label={t(cleanupDatePickerField === 'start' ? 'cleanup.start_date' : 'cleanup.end_date')}
+                          style:left="{cleanupDatePickerPosition.left}px"
+                          style:top="{cleanupDatePickerPosition.top}px"
+                          style:width="{cleanupDatePickerPosition.width}px"
+                      >
+                          <div class="flex items-center justify-between gap-1 px-1 pt-1 pb-1.5">
+                              <button class="flex size-7 cursor-pointer items-center justify-center rounded-[6px] text-secondary-foreground transition-colors hover:bg-hover hover:text-foreground" type="button" aria-label={t('cleanup.prev_month')} onclick={() => cleanupShiftCalendarMonth(-1)}>
+                                  <ChevronLeft size={15} />
+                              </button>
+                              <span class="text-[13px] font-medium leading-5">{cleanupCalendarMonthLabel}</span>
+                              <button class="flex size-7 cursor-pointer items-center justify-center rounded-[6px] text-secondary-foreground transition-colors hover:bg-hover hover:text-foreground" type="button" aria-label={t('cleanup.next_month')} onclick={() => cleanupShiftCalendarMonth(1)}>
+                                  <ChevronRight size={15} />
+                              </button>
+                          </div>
+                          <div class="grid grid-cols-7 px-1 pb-1 text-center text-[11px] leading-4 text-secondary-foreground">
+                              {#each cleanupCalendarWeekdays as weekday}
+                                  <span>{weekday}</span>
+                              {/each}
+                          </div>
+                          <div class="grid grid-cols-7 gap-0.5 px-1 pb-2">
+                              {#each cleanupCalendarDays as day (day.iso)}
+                                  {@const isSelected = day.iso === pickerSelected}
+                                  {@const isToday = day.iso === pickerToday}
+                                  {@const isFuture = day.iso > pickerToday}
+                                  <button
+                                      class={cn('mx-auto flex size-8 items-center justify-center rounded-[6px] text-[12px] tabular-nums transition-colors', isFuture ? 'cursor-not-allowed text-secondary-foreground/25' : 'cursor-pointer', !isFuture && !day.inMonth && 'text-secondary-foreground/40 hover:bg-hover', !isFuture && day.inMonth && !isSelected && 'text-foreground hover:bg-hover', isSelected && 'bg-primary font-medium text-white', isToday && !isSelected && 'border border-primary/45 text-primary')}
+                                      type="button"
+                                      data-cleanup-date-day={day.iso}
+                                      disabled={isFuture}
+                                      aria-pressed={isSelected}
+                                      aria-label={cleanupDateDisplay(day.iso)}
+                                      onclick={() => cleanupSelectDate(day.iso)}
+                                      onkeydown={(event) => cleanupHandleCalendarKeydown(event, day.iso)}
+                                  >
+                                      {day.day}
+                                  </button>
+                              {/each}
+                          </div>
+                          <div class="flex items-center justify-between border-t border-border px-2 pt-2 pb-1">
+                              <button class="cursor-pointer rounded-[5px] px-1.5 py-0.5 text-xs text-secondary-foreground transition-colors hover:bg-hover hover:text-foreground" type="button" onclick={cleanupClearPickedDate}>
+                                  {t('cleanup.clear_date')}
+                              </button>
+                              <button class="cursor-pointer rounded-[5px] px-1.5 py-0.5 text-xs text-secondary-foreground transition-colors hover:bg-hover hover:text-foreground" type="button" onclick={() => cleanupSelectDate(pickerToday)}>
+                                  {t('cleanup.today')}
+                              </button>
+                          </div>
+                      </div>
+                  {/if}
+                  {#if cleanupScan?.failedProviders.length}
+                      <p class="rounded-[8px] border border-accent-red/25 bg-accent-red/10 px-3 py-2 text-[11px] text-accent-red">{t('cleanup.failed_providers', { providers: cleanupScan.failedProviders.map(providerDisplayName).join(', ') })}</p>
+                  {/if}
+                  {#if cleanupError}
+                      <p class="rounded-[8px] border border-accent-red/25 bg-accent-red/10 px-3 py-2 text-xs text-accent-red" role="alert">{cleanupError}</p>
+                  {/if}
+                  {#if cleanupResult}
+                      <section class="settings-group p-4">
+                          <div class="flex items-start gap-3">
+                              <span class={cn('flex size-8 shrink-0 items-center justify-center rounded-full', cleanupResult.failedItems > 0 ? 'bg-accent-red/10 text-accent-red' : 'bg-accent-blue/10 text-accent-blue')}>
+                                  {#if cleanupResult.failedItems > 0}<CircleAlert size={16} />{:else}<Check size={16} />{/if}
+                              </span>
+                              <div class="min-w-0 flex-1">
+                                  <h5 class="text-[13px] font-medium leading-5">{t('cleanup.result_title')}</h5>
+                                  <p class="mt-0.5 text-xs text-secondary-foreground">{t('cleanup.result_summary', { completed: cleanupResult.completedItems, failed: cleanupResult.failedItems, skipped: cleanupResult.skippedItems })}</p>
+                              </div>
+                          </div>
+                          <div class="mt-3 flex flex-col gap-1 border-t border-border pt-3 text-[11px] leading-[1.5] text-secondary-foreground">
+                              {#if cleanupResult.deletedDbSessions > 0 || cleanupResult.deletedMessages > 0}
+                                  <span>{t('cleanup.result_db', { sessions: cleanupResult.deletedDbSessions, messages: cleanupResult.deletedMessages })}</span>
+                              {/if}
+                              {#if cleanupResult.deletedFiles > 0}
+                                  <span>{t('cleanup.result_files', { files: cleanupResult.deletedFiles, size: formatBytes(cleanupResult.deletedFileBytes) })}</span>
+                              {/if}
+                              <span>{t('cleanup.result_size', { before: formatBytes(cleanupResult.dbSizeBefore), after: formatBytes(cleanupResult.dbSizeAfter) })}</span>
+                              {#if cleanupResult.items.some(item => item.status === 'pending_db')}
+                                  <span class="text-accent-red">{t('cleanup.result_pending')}</span>
+                              {/if}
+                              {#each cleanupResult.items.filter(item => item.error) as item}
+                                  <span class="text-accent-red">{item.title || item.sessionId}: {item.error}</span>
+                              {/each}
+                          </div>
+                      </section>
+                  {/if}
+                  {#if cleanupShowingResults}
+                      <section class="settings-group flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                          <div class="flex items-center gap-2">
+                              <h5 class="text-[13px] font-medium leading-5">{t('cleanup.results_title')}</h5>
+                              <span class="text-xs tabular-nums text-secondary-foreground">{cleanupVisibleList().length}</span>
+                          </div>
+                          <div class="ml-auto flex items-center gap-2">
+                              <label class="inline-flex h-8 cursor-pointer items-center gap-1.5 border-r border-border pr-3 text-xs text-secondary-foreground">
+                                  <input class="size-3.5 cursor-pointer" type="checkbox" bind:checked={cleanupOnlySelected} />
+                                  {t('cleanup.only_selected')}
+                              </label>
+                              <button class="settings-action min-w-[52px] justify-center" type="button" onclick={cleanupSelectAll}>{t('cleanup.select_all', { count: cleanupBatchSelectableList().length })}</button>
+                              <button class="settings-action min-w-[52px] justify-center" type="button" onclick={cleanupClearSelection} disabled={cleanupSelectedList().length === 0}>{t('cleanup.clear_selection')}</button>
+                          </div>
+                      </section>
+                      {#each ['both', 'index_only', 'local_only', 'unconfirmed'] as category}
+                          {@const rows = cleanupVisibleList().filter(candidate => candidate.category === category)}
+                          {#if rows.length}
+                              <div class="flex flex-col gap-1.5">
+                                  <div class="flex items-center gap-2 px-1">
+                                      <span class="text-[11px] font-medium text-secondary-foreground">{t(cleanupCategoryLabel(category))}</span>
+                                      <span class="text-[11px] tabular-nums text-secondary-foreground/70">{rows.length}</span>
+                                  </div>
+                                  <div class="settings-group overflow-hidden">
+                                      {#each rows as candidate (candidate.id)}
+                                          {@const selectable = cleanupCanSelect(candidate)}
+                                          {@const selected = !!cleanupSelected[candidate.id]}
+                                          {@const expanded = !!cleanupExpanded[candidate.id]}
+                                          {@const incomplete = selected && candidate.dependencies.some(dep => !cleanupSelected[dep])}
+                                          <div class="border-b border-border last:border-b-0">
+                                              <div class={cn('flex items-start gap-3 px-4 py-2.5 transition-colors', selected && 'bg-muted/55')}>
+                                                  <input class="mt-1 size-4 shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-35" type="checkbox" checked={selected} disabled={!selectable} onchange={() => cleanupToggleSelection(candidate.id)} aria-label={candidate.title || candidate.sessionId} />
+                                                  <span class="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-[5px] bg-muted">
+                                                      <img class="size-4 object-contain" src={providerIconSrc(candidate.providerId)} alt="" />
+                                                  </span>
+                                                  <div class="min-w-0 flex-1">
+                                                      <div class="flex min-w-0 items-center gap-1.5">
+                                                          <span class="truncate text-[13px] font-medium leading-5 text-foreground">{candidate.title || candidate.sessionId}</span>
+                                                          {#if candidate.archived}<span class="shrink-0 rounded-[4px] bg-muted px-1.5 py-0.5 text-[10px] leading-none text-secondary-foreground">{t('cleanup.archived')}</span>{/if}
+                                                      </div>
+                                                      <div class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1 text-[11px] leading-[1.45] text-secondary-foreground">
+                                                          <span>{providerDisplayName(candidate.providerId)}</span>
+                                                          <span>·</span>
+                                                          <span class="max-w-[160px] truncate" title={candidate.project}>{candidate.projectName || t('common.na')}</span>
+                                                          <span>·</span>
+                                                          <span class="tabular-nums">{cleanupTimeText(candidate.lastActiveAt)}</span>
+                                                          {#if candidate.hasLocal && candidate.fileCount > 0}
+                                                              <span>·</span>
+                                                              <span>{t('cleanup.file_summary', { count: candidate.fileCount, size: formatBytes(candidate.fileSizeBytes) })}</span>
+                                                          {/if}
+                                                      </div>
+                                                      {#if candidate.skipReason || incomplete}
+                                                          <div class="mt-1 flex items-start gap-1 text-[11px] leading-[1.45] text-accent-red">
+                                                              <CircleAlert size={12} class="mt-0.5 shrink-0" />
+                                                              <span>{incomplete ? t('cleanup.dependency_warning') : candidate.skipReason}</span>
+                                                          </div>
+                                                      {/if}
+                                                  </div>
+                                                  <button class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-secondary-foreground transition-colors hover:bg-hover hover:text-foreground" type="button" aria-label={t('cleanup.details')} aria-expanded={expanded} onclick={() => cleanupToggleExpanded(candidate.id)}>
+                                                      <ChevronDown size={15} class={cn('transition-transform duration-150', expanded && 'rotate-180')} />
+                                                  </button>
+                                              </div>
+                                              {#if expanded}
+                                                  <div class="ml-[46px] flex flex-col gap-1.5 border-t border-border px-4 py-3 text-[11px] leading-[1.5] text-secondary-foreground">
+                                                      <span><span class="text-foreground">{t('common.project')}:</span> {candidate.project || t('common.na')}</span>
+                                                      {#if candidate.dependencies.length}
+                                                          <span><span class="text-foreground">{t('cleanup.dependencies')}:</span> {candidate.dependencies.join(', ')}</span>
+                                                      {/if}
+                                                      {#if candidate.files.length}
+                                                          <div class="flex flex-col gap-1">
+                                                              <span class="text-foreground">{t('cleanup.paths')}</span>
+                                                              {#each candidate.files as file}
+                                                                  <code class="block break-all rounded-[5px] bg-muted px-2 py-1 font-mono text-[10px] leading-[1.5]">{file.path}</code>
+                                                              {/each}
+                                                          </div>
+                                                      {/if}
+                                                      {#if !candidate.fileDeleteSupported && candidate.fileDeleteReason}
+                                                          <span class="text-accent-red">{candidate.fileDeleteReason}</span>
+                                                      {/if}
+                                                  </div>
+                                              {/if}
+                                          </div>
+                                      {/each}
+                                  </div>
+                              </div>
+                          {/if}
+                      {/each}
+                      {#if !cleanupVisibleList().length}
+                          <div class="settings-group flex items-center justify-center px-4 py-8 text-xs text-secondary-foreground">{t('cleanup.no_results')}</div>
+                      {/if}
+                      {@const totals = cleanupTotals()}
+                      <div class="sticky -bottom-6 z-10 -mx-6 -mb-6 mt-auto flex min-h-[58px] items-center justify-between gap-3 border-t border-border bg-background/95 px-6 py-3 backdrop-blur max-sm:-bottom-4 max-sm:-mx-4 max-sm:-mb-4 max-sm:px-4">
+                          <div class="min-w-0 flex-1 truncate text-xs text-secondary-foreground">
+                              {#if totals.count === 0}
+                                  {t('cleanup.none_selected')}
+                              {:else if !cleanupDependencyReady()}
+                                  <span class="font-medium text-foreground">{t('cleanup.selected_count', { selected: totals.count, total: cleanupSelectableList().length })}</span>
+                                  <span class="text-accent-red"> · {t('cleanup.dependency_warning_short')}</span>
+                              {:else}
+                                  <span class="font-medium text-foreground">{t('cleanup.selected_count', { selected: totals.count, total: cleanupSelectableList().length })}</span>
+                              {/if}
+                          </div>
+                          <button
+                              class="inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] bg-accent-red px-3 text-[12px] font-medium text-background transition-[filter] enabled:hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-45"
+                              type="button"
+                              disabled={totals.count === 0 || cleanupExecuting || !cleanupDependencyReady() || (cleanupDeleteFiles && cleanupSelectedList().some(c => c.hasLocal && !c.fileDeleteSupported))}
+                              onclick={() => { cleanupError = ''; cleanupConfirmOpen = true; }}
+                          >
+                              <Trash2 size={13} />
+                              {t('cleanup.delete_selected')}
+                          </button>
+                      </div>
+                  {/if}
+                  {#if cleanupConfirmOpen && cleanupShowingResults}
+                      {@const totals = cleanupTotals()}
+                      {@const lastCopyCount = cleanupSelectedList().filter(candidate => !candidate.hasLocal).length}
+                      <dialog
+                          use:showModalDialog
+                          class="chrome-scope settings-scope m-auto w-[min(440px,calc(100vw-24px))] max-h-[calc(100dvh-24px)] overflow-y-auto rounded-xl border border-border bg-background p-0 text-base text-foreground shadow-lg backdrop:bg-black/35 light:backdrop:bg-black/20"
+                          aria-labelledby="cleanup-confirm-title"
+                          oncancel={(event) => {
+                              event.preventDefault();
+                              if (!cleanupExecuting) cleanupConfirmOpen = false;
+                          }}
+                          onclick={(event) => {
+                              if (event.target === event.currentTarget && !cleanupExecuting) cleanupConfirmOpen = false;
+                          }}
+                      >
+                          <div class="p-4">
+                              <div class="flex items-start gap-3">
+                                  <span class="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent-red/10 text-accent-red"><Trash2 size={17} /></span>
+                                  <div class="min-w-0 flex-1">
+                                      <h4 id="cleanup-confirm-title" class="text-[15px] font-semibold leading-6">{t('cleanup.confirm_title')}</h4>
+                                      <p class="mt-1 text-xs leading-[1.55] text-secondary-foreground">{t(cleanupDeleteFiles ? 'cleanup.confirm_summary' : 'cleanup.confirm_summary_index', { count: totals.count, sessions: totals.sessions, files: totals.files, size: formatBytes(totals.size) })}</p>
+                                  </div>
+                              </div>
+                              <div class="mt-3 divide-y divide-border rounded-[8px] border border-border bg-muted/35 text-[11px]">
+                                  <div class="flex items-start justify-between gap-4 px-3 py-2">
+                                      <span class="shrink-0 text-secondary-foreground">{t('cleanup.range_label')}</span>
+                                      <span class="text-right text-foreground">{cleanupRangeText()} · {cleanupTimezoneText()}</span>
+                                  </div>
+                                  <div class="flex items-start justify-between gap-4 px-3 py-2">
+                                      <span class="shrink-0 text-secondary-foreground">{t('cleanup.confirm_scope')}</span>
+                                      <span class="line-clamp-2 break-words text-right text-foreground">{cleanupSelectedScopeText()}</span>
+                                  </div>
+                                  <div class="flex items-start justify-between gap-4 px-3 py-2">
+                                      <span class="shrink-0 text-secondary-foreground">{t('cleanup.delete_location')}</span>
+                                      <span class="text-right text-foreground">{cleanupDeleteFiles ? t('cleanup.index_and_files') : t('cleanup.index_only')}</span>
+                                  </div>
+                                  <div class="flex items-start justify-between gap-4 px-3 py-2">
+                                      <span class="shrink-0 text-secondary-foreground">{t('cleanup.confirm_device')}</span>
+                                      <span class="text-right text-foreground">{isWebMode ? t('cleanup.shared_mode') : t('cleanup.confirm_device_desktop')}</span>
+                                  </div>
+                              </div>
+                              {#if cleanupDeleteFiles}
+                                  <p class="mt-3 rounded-[8px] border border-accent-red/25 bg-accent-red/10 px-3 py-2 text-[11px] leading-[1.5] text-accent-red">{t('cleanup.confirm_warning')}</p>
+                              {:else if lastCopyCount > 0}
+                                  <p class="mt-3 rounded-[8px] border border-accent-red/25 bg-accent-red/10 px-3 py-2 text-[11px] leading-[1.5] text-accent-red">{t('cleanup.confirm_last_copy_warning', { count: lastCopyCount })}</p>
+                              {/if}
+                              <div class="mt-4 flex justify-end gap-2 border-t border-border bg-muted/20 -mx-4 -mb-4 px-4 py-3">
+                                  <button class="settings-action h-8 justify-center" type="button" disabled={cleanupExecuting} onclick={() => cleanupConfirmOpen = false}>{t('cleanup.confirm_cancel')}</button>
+                                  <button class="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] bg-accent-red px-3 text-[12px] font-medium text-background transition-[filter] enabled:hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-55" type="button" disabled={cleanupExecuting} onclick={() => void cleanupRunExecute()}>
+                                      {#if cleanupExecuting}<LoaderCircle size={13} class="animate-spin" />{:else}<Trash2 size={13} />{/if}
+                                      {t(cleanupExecuting ? 'cleanup.executing' : 'cleanup.confirm_execute')}
+                                  </button>
+                              </div>
+                          </div>
+                      </dialog>
+                  {/if}
               </div>
           {:else if indexModalTab === 'providers'}
               {#snippet pathRows(paths: api.ProviderPathInfo[])}
@@ -3968,7 +4886,7 @@
                               onclick={() => void checkForUpdates()}
                               disabled={updateStatus === 'checking' || updateStatus === 'updating' || updateStatus === 'restarting'}
                           >
-                              <RotateCw size={12} class={updateStatus === 'checking' ? 'animate-spin' : undefined} />
+                              <RotateCw size={12} class={updateStatus === 'checking' || updateStatus === 'updating' || updateStatus === 'restarting' ? 'animate-spin' : undefined} />
                               {getUpdateButtonLabel()}
                           </button>
                       </div>
@@ -3981,6 +4899,15 @@
                                   {#if isWebMode}
                                       <button class="settings-action" type="button" onclick={() => void copyWebUpdateCommand()}>
                                           {t('about.copy_update_command')}
+                                      </button>
+                                  {:else}
+                                      <button
+                                          class="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border border-primary bg-primary px-3 text-[12px] leading-none text-primary-foreground transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                                          type="button"
+                                          onclick={() => void installDesktopUpdate()}
+                                          disabled={!desktopUpdateHandle}
+                                      >
+                                          {t('about.update_to', { version: latestRelease.tagName })}
                                       </button>
                                   {/if}
                                   <a class="settings-action" href={latestRelease.url} target="_blank" rel="noreferrer">
@@ -4007,6 +4934,11 @@
                               {#if getUpdateProgressText()}
                                   <p class="text-xs leading-[1.5] text-secondary-foreground">{getUpdateProgressText()}</p>
                               {/if}
+                              {#if updateStatus === 'updating' && updateTotalBytes > 0}
+                                  <div class="h-1.5 w-full overflow-hidden rounded-full bg-foreground/10" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={getUpdateProgressPercent()}>
+                                      <div class="h-full rounded-full bg-primary transition-[width] duration-200" style={`width: ${getUpdateProgressPercent()}%`}></div>
+                                  </div>
+                              {/if}
                           </div>
                       {:else if updateStatus === 'current'}
                           <div class="flex flex-col gap-1.5 rounded-[6px] border border-accent-green/26 bg-accent-green/10 p-3">
@@ -4014,12 +4946,21 @@
                           </div>
                       {:else if updateStatus === 'error'}
                           <div class="flex flex-col gap-1.5 rounded-[6px] border border-accent-red/28 bg-accent-red/10 p-3">
-                              <strong class="text-[13px] font-medium text-foreground">{t('about.check_failed')}</strong>
+                              <strong class="text-[13px] font-medium text-foreground">{updateErrorStage === 'install' ? t('about.update_failed') : t('about.check_failed')}</strong>
                               {#if updateError}
                                   <p class="text-xs leading-[1.5] text-secondary-foreground">{resolveMessage(updateError)}</p>
                               {/if}
                               <div class="flex flex-wrap items-center gap-2">
-                                  <a class="settings-action" href="https://github.com/occva/acliv/releases/latest" target="_blank" rel="noreferrer">
+                                  {#if updateErrorStage === 'install' && !isWebMode && desktopUpdateHandle}
+                                      <button
+                                          class="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border border-primary bg-primary px-3 text-[12px] leading-none text-primary-foreground transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                                          type="button"
+                                          onclick={() => void installDesktopUpdate()}
+                                      >
+                                          {t('about.retry_update')}
+                                      </button>
+                                  {/if}
+                                  <a class="settings-action" href={latestRelease?.url ?? 'https://github.com/occva/acliv/releases/latest'} target="_blank" rel="noreferrer">
                                       {t('about.open_release')}
                                   </a>
                               </div>
