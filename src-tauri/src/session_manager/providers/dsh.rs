@@ -284,7 +284,8 @@ fn parse_dsh_log_uncached(path: &Path) -> Result<ParsedSession, String> {
                     .pointer("/message/content")
                     .map(extract_text)
                     .unwrap_or_default();
-                push_plain(&mut parsed, "developer", content, ts, false);
+                let name = (event_type == "system/message").then_some("system-prompt");
+                push_plain(&mut parsed, "developer", name, content, ts, false);
             }
             "user/message" => {
                 let content = data.get("content").map(extract_text).unwrap_or_default();
@@ -293,6 +294,7 @@ fn parse_dsh_log_uncached(path: &Path) -> Result<ParsedSession, String> {
                 push_plain(
                     &mut parsed,
                     if is_user { "user" } else { "developer" },
+                    if is_user { None } else { source_kind },
                     content,
                     ts,
                     is_user,
@@ -336,7 +338,7 @@ fn parse_dsh_log_uncached(path: &Path) -> Result<ParsedSession, String> {
                                 .unwrap_or_default()
                                 .to_string();
                             let before = parsed.messages.len();
-                            push_plain(&mut parsed, "assistant", content, ts, true);
+                            push_plain(&mut parsed, "assistant", None, content, ts, true);
                             if parsed.messages.len() > before {
                                 parsed.messages.last_mut().unwrap().model = message_model.clone();
                             }
@@ -464,6 +466,7 @@ fn parse_dsh_log_uncached(path: &Path) -> Result<ParsedSession, String> {
 fn push_plain(
     parsed: &mut ParsedSession,
     role: &str,
+    name: Option<&str>,
     content: String,
     ts: Option<i64>,
     summarize: bool,
@@ -475,9 +478,9 @@ fn push_plain(
     if summarize {
         parsed.summary = Some(content.clone());
     }
-    parsed
-        .messages
-        .push(SessionMessage::plain(role.to_string(), content, ts));
+    let mut message = SessionMessage::plain(role.to_string(), content, ts);
+    message.name = name.map(str::to_string);
+    parsed.messages.push(message);
 }
 
 fn first_user_title(messages: &[SessionMessage]) -> Option<String> {
@@ -739,6 +742,31 @@ mod tests {
         assert!(project_dir.exists());
         assert!(path.exists());
     }
+    #[test]
+    fn labels_context_messages_by_source_kind() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("session.v4.jsonl");
+        let rows = [
+            r#"{"type":"system/message","seq":1,"time":1770000001000,"data":{"message":{"content":[{"type":"text","text":"system prompt"}]}}}"#,
+            r#"{"type":"user/message","seq":2,"time":1770000002000,"data":{"source":{"kind":"agent-instructions"},"content":[{"type":"text","text":"instructions"}]}}"#,
+            r#"{"type":"user/message","seq":3,"time":1770000003000,"data":{"source":{"kind":"runtime-context"},"content":[{"type":"text","text":"environment snapshot"}]}}"#,
+            r#"{"type":"user/message","seq":4,"time":1770000004000,"data":{"source":{"kind":"tool-jobs"},"content":[{"type":"text","text":"job finished"}]}}"#,
+            r#"{"type":"user/message","seq":5,"time":1770000005000,"data":{"source":{"kind":"user"},"content":[{"type":"text","text":"hello"}]}}"#,
+        ];
+        fs::write(&path, rows.join("\n") + "\n").expect("write fixture");
+
+        let messages = load_messages(&path).expect("load messages");
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[0].role, "developer");
+        assert_eq!(messages[0].name.as_deref(), Some("system-prompt"));
+        assert_eq!(messages[1].role, "developer");
+        assert_eq!(messages[1].name.as_deref(), Some("agent-instructions"));
+        assert_eq!(messages[2].name.as_deref(), Some("runtime-context"));
+        assert_eq!(messages[3].name.as_deref(), Some("tool-jobs"));
+        assert_eq!(messages[4].role, "user");
+        assert_eq!(messages[4].name, None);
+    }
+
     #[test]
     fn folds_fork_seed_and_collects_usage_and_parent() {
         let dir = tempdir().expect("tempdir");

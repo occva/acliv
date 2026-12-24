@@ -15,6 +15,10 @@ use super::types::{
 };
 use super::{SyncProgress, SyncProgressPhase};
 
+/// Bump whenever parsed message metadata stored in the index changes so that
+/// cached sessions are re-parsed on the next refresh.
+const INDEX_CONTENT_REVISION: i64 = 1;
+
 pub fn rebuild_index(connection: &mut Connection) -> Result<RebuildSearchIndexResult, String> {
     // Rebuild preserves source-missing ACLIV copies and cleanup exclusions.
     let refreshed = refresh_index(connection)?;
@@ -74,11 +78,26 @@ pub fn has_index_changes(connection: &Connection) -> Result<SearchIndexChangeSta
             }
         }
     }
+    if !changed && has_stale_index_revision(connection)? {
+        changed = true;
+    }
     Ok(SearchIndexChangeStatus {
         changed,
         indexed_source_mtime: None,
         latest_source_mtime: None,
     })
+}
+
+fn has_stale_index_revision(connection: &Connection) -> Result<bool, String> {
+    let stale = connection
+        .query_row(
+            "SELECT 1 FROM sessions WHERE source_missing = 0 AND index_revision != ?1 LIMIT 1",
+            params![INDEX_CONTENT_REVISION],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(|e| format!("Failed to check stale index revisions: {e}"))?;
+    Ok(stale.is_some())
 }
 
 #[allow(dead_code)]
@@ -655,6 +674,7 @@ fn upsert_session_index(
                   archived = ?,
                   tokens_used = ?,
                   source_revision = ?,
+                  index_revision = ?,
                   source_missing = 0,
                   indexed_at = datetime('now')
                 WHERE id = ?
@@ -677,6 +697,7 @@ fn upsert_session_index(
                     session.archived,
                     tokens_used,
                     session.source_revision.as_deref(),
+                    INDEX_CONTENT_REVISION,
                     existing_session_id,
                 ],
             )
@@ -717,8 +738,9 @@ fn upsert_session_index(
                   archived,
                   tokens_used,
                   source_revision,
+                  index_revision,
                   source_missing
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
                 "#,
                 params![
                     project_id,
@@ -740,6 +762,7 @@ fn upsert_session_index(
                     session.archived,
                     tokens_used,
                     session.source_revision.as_deref(),
+                    INDEX_CONTENT_REVISION,
                 ],
             )
             .map_err(|e| format!("Failed to insert session {}: {e}", session.session_id))?;
@@ -871,6 +894,7 @@ fn update_session_metadata(
               archived = ?,
               tokens_used = ?,
               source_revision = ?,
+              index_revision = ?,
               source_missing = 0,
               indexed_at = datetime('now')
             WHERE id = ?
@@ -891,6 +915,7 @@ fn update_session_metadata(
                 session.archived,
                 tokens_used,
                 session.source_revision.as_deref(),
+                INDEX_CONTENT_REVISION,
                 record.session_row_id,
             ],
         )
@@ -1035,7 +1060,8 @@ fn load_existing_sessions(
               s.archived,
               s.tokens_used,
               s.source_revision,
-              s.source_missing
+              s.source_missing,
+              s.index_revision
             FROM sessions s
             JOIN projects p ON p.id = s.project_id
             "#,
@@ -1064,6 +1090,7 @@ fn load_existing_sessions(
                     tokens_used: row.get(17)?,
                     source_revision: row.get(18)?,
                     source_missing: row.get::<_, i64>(19)? != 0,
+                    index_revision: row.get(20)?,
                 },
             ))
         })
@@ -1373,6 +1400,7 @@ struct IndexedSessionRecord {
     tokens_used: Option<i64>,
     source_revision: Option<String>,
     source_missing: bool,
+    index_revision: i64,
 }
 
 impl IndexedSessionRecord {
@@ -1393,6 +1421,9 @@ impl IndexedSessionRecord {
     }
 
     fn content_matches(&self, file_state: &FileState, session: &SessionMeta) -> bool {
+        if self.index_revision != INDEX_CONTENT_REVISION {
+            return false;
+        }
         if let Some(revision) = session.source_revision.as_deref() {
             self.source_revision.as_deref() == Some(revision)
         } else {

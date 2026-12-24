@@ -47,6 +47,7 @@ pub fn run_migrations(connection: &Connection) -> Result<(), String> {
               tokens_used         INTEGER,
               source_revision     TEXT,
               source_missing      INTEGER NOT NULL DEFAULT 0,
+              index_revision      INTEGER NOT NULL DEFAULT 0,
               indexed_at          TEXT NOT NULL DEFAULT (datetime('now')),
               UNIQUE(source_id, source_path)
             );
@@ -173,6 +174,12 @@ pub fn run_migrations(connection: &Connection) -> Result<(), String> {
         "sessions",
         "source_missing",
         "ALTER TABLE sessions ADD COLUMN source_missing INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        connection,
+        "sessions",
+        "index_revision",
+        "ALTER TABLE sessions ADD COLUMN index_revision INTEGER NOT NULL DEFAULT 0",
     )?;
     ensure_column(
         connection,

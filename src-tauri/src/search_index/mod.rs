@@ -860,6 +860,43 @@ mod tests {
     }
 
     #[test]
+    fn stale_content_revision_triggers_reparse() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = SearchFixture::new();
+        fixture.write_session("revision-session", &[("user", "hello")]);
+        rebuild_index().expect("initial rebuild");
+        assert!(!has_index_changes().expect("fresh index").changed);
+
+        let source_path = PathBuf::from(&fixture.claude_project_path)
+            .join("revision-session.jsonl")
+            .to_string_lossy()
+            .to_string();
+        let connection = super::db::open_connection().expect("open index");
+        connection
+            .execute(
+                "UPDATE sessions SET index_revision = 0 WHERE provider_session_id = 'revision-session'",
+                [],
+            )
+            .expect("mark stale revision");
+        connection
+            .execute(
+                "UPDATE messages SET content_text = 'legacy' WHERE session_id = (SELECT id FROM sessions WHERE provider_session_id = 'revision-session')",
+                [],
+            )
+            .expect("simulate legacy message rows");
+        drop(connection);
+
+        assert!(has_index_changes().expect("stale revision").changed);
+        refresh_index().expect("refresh stale content revision");
+        assert!(!has_index_changes().expect("refreshed revision").changed);
+        let messages = get_indexed_session_messages("claude", &source_path).expect("indexed messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "hello");
+    }
+
+    #[test]
     fn manifest_detects_copied_file_with_old_mtime() {
         let _guard = env_lock()
             .lock()

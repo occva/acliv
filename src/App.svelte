@@ -16,10 +16,10 @@
   import ToolCallGroup from './lib/components/ToolCallGroup.svelte';
   import { groupToolCallBlocks, isToolBlock, type MessageBlock } from './lib/toolCalls';
   import {
-    ArrowDownWideNarrow, ArrowLeft, Bookmark, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert,
-    Clock, Copy, Folder, FolderOpen, FolderSearch, HardDrive, Inbox, Info, ListFilter,
-    Ellipsis, LoaderCircle, MessageSquare, Moon, Pencil, RotateCcw, RotateCw, Search, Settings2,
-    Sun, Terminal, Trash2, X,
+    ArrowDownWideNarrow, ArrowLeft, BookOpen, Bookmark, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert,
+    Clock, Copy, Folder, FolderOpen, FolderSearch, HardDrive, Inbox, Info, ListFilter, ListTree,
+    Ellipsis, LoaderCircle, MessageSquare, Monitor, Moon, Pencil, RotateCcw, RotateCw, ScrollText, Search, Settings2,
+    Sparkles, SquareTerminal, Sun, Terminal, Trash2, X,
   } from '@lucide/svelte';
 
 
@@ -1744,7 +1744,9 @@
   function canMergeMessageBlock(current: MessageBlock, next: ConversationMessageView): boolean {
       return current.kind === 'message'
           && normalizeMessageKind(next) === 'message'
-          && current.role.toLowerCase() === (next.role || '').toLowerCase();
+          && current.role.toLowerCase() === (next.role || '').toLowerCase()
+          && !current.name
+          && !(next.name || '').trim();
   }
 
   function buildMessageBlocks(messages: ConversationMessageView[]): MessageBlock[] {
@@ -1839,8 +1841,32 @@
       return block.isError ? `${bubble} border-accent-red/28 bg-accent-red/7` : bubble;
   }
 
-  function isAssistantMessageBlock(block: MessageBlock): boolean {
-      return getMessageBlockVariant(block) === 'assistant';
+  const CONTEXT_BLOCK_VIEWS: Record<string, { label: TranslationKey; icon: typeof Info }> = {
+      'system-prompt': { label: 'detail.system_prompt', icon: ScrollText },
+      'agent-instructions': { label: 'detail.workspace_instructions', icon: BookOpen },
+      'runtime-context': { label: 'detail.runtime_context', icon: Monitor },
+      'skill-catalog': { label: 'detail.skill_catalog', icon: Sparkles },
+      'time-context': { label: 'detail.time_context', icon: Clock },
+      'tool-jobs': { label: 'detail.background_job', icon: SquareTerminal },
+  };
+
+  function getCollapsibleBlockView(block: MessageBlock): { label: string; preview: string; icon: typeof Info } {
+      const preview = (block.content || '').replace(/<\/?system-reminder>/gi, ' ').replace(/\s+/g, ' ').trim();
+      const name = (block.name || '').trim();
+      const context = CONTEXT_BLOCK_VIEWS[name.toLowerCase()];
+      if (context) return { label: t(context.label), preview, icon: context.icon };
+      if (name) return { label: name, preview, icon: Info };
+      if (isInstructionContextBlock(block)) {
+          return { label: t('detail.startup_instructions'), preview, icon: BookOpen };
+      }
+      const kind = (block.kind || '').trim().toLowerCase();
+      if (kind === 'compact_summary') return { label: t('detail.compact_summary'), preview, icon: ListTree };
+      const role = block.role.toLowerCase();
+      if (role === 'developer') return { label: t('detail.developer'), preview, icon: Info };
+      if (role === 'system') return { label: t('detail.meta'), preview, icon: ScrollText };
+      if (role === 'assistant') return { label: t('detail.assistant'), preview, icon: MessageSquare };
+      if (role === 'tool') return { label: t('detail.tool'), preview, icon: Terminal };
+      return { label: t('detail.message'), preview, icon: Info };
   }
 
   function isInstructionContextBlock(block: MessageBlock): boolean {
@@ -2178,14 +2204,15 @@
       conversationProgressAnchors = buildConversationProgressAnchors(currentConversation.blocks);
       activeConversationProgressKey = conversationProgressAnchors[0]?.key ?? null;
       void tick().then(scheduleConversationProgressUpdate);
-      const matchRole = searchMatch?.match_role?.toLowerCase();
-      const canHighlight = (matchRole === 'assistant' || matchRole === 'user' || matchRole === 'human')
+      const matchRole = searchMatch?.match_role?.toLowerCase() ?? '';
+      const canHighlight = (matchRole === 'assistant' || matchRole === 'user' || matchRole === 'human'
+          || matchRole === 'developer' || matchRole === 'system')
           && searchMatch?.match_seq !== undefined;
       activeSearchMatch = canHighlight
           ? {
               session_id: target.sessionId,
               source_type: target.providerId,
-              role: matchRole === 'assistant' ? 'assistant' : 'user',
+              role: matchRole === 'human' ? 'user' : matchRole,
               seq: searchMatch!.match_seq!,
               query: searchMatch.search_query ?? searchQuery,
           }
@@ -2513,7 +2540,7 @@
                   summary: hit.providerId === 'hermes' ? getSessionById(hit.sessionId, hit.providerId)?.summary : undefined,
                   date: formatTimestamp(hit.messageTimestamp ?? hit.lastActiveAt),
                   snippet: hit.snippet,
-                  match_role: hit.messageRole === 'assistant' ? 'assistant' : 'user',
+                  match_role: hit.messageRole?.trim() || 'user',
                   match_seq: hit.seq,
                   search_query: query,
                   timestamp: hit.messageTimestamp ?? hit.lastActiveAt,
@@ -3974,37 +4001,38 @@
                                 <ToolCallGroup rows={block} {t} {MarkdownComponent} />
                             {/key}
                         {:else if isCollapsibleBlock(block)}
+                            {@const view = getCollapsibleBlockView(block)}
+                            {@const BlockIcon = view.icon}
                             <details
                                 class={cn(
-                                    'message message-collapsible group overflow-hidden',
-                                    getMessageBlockClass(block),
-                                    isAssistantMessageBlock(block) && 'p-0 open:rounded-md open:border open:border-border open:bg-card',
+                                    'message message-collapsible group w-full min-w-0 overflow-hidden rounded-md border border-border bg-background',
+                                    block.isError && 'border-accent-red/28',
                                     !isFinalAnswerBlock(block) && 'process-detail',
                                     isBlockSearchMatch(block) && 'search-hit border-accent-yellow ring-2 ring-accent-yellow/18'
                                 )}
                             >
                                 <summary
                                     class={cn(
-                                        'flex cursor-pointer list-none items-center justify-between gap-2 bg-transparent group-open:border-b group-open:border-divider [&::-webkit-details-marker]:hidden',
-                                        isAssistantMessageBlock(block)
-                                            ? 'min-h-7 px-0.5 py-1 group-open:min-h-9 group-open:px-3 group-open:py-2'
-                                            : 'min-h-9 px-3 py-2',
+                                        'flex h-[35px] cursor-pointer list-none items-center gap-2 bg-muted/75 px-3.5 text-base text-secondary-foreground hover:bg-muted hover:text-foreground group-open:border-b group-open:border-border focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden',
                                         isBlockSearchMatch(block) && 'bg-accent-yellow/8'
                                     )}
+                                    title={view.label}
                                     onclick={() => toggleMessageTimestamp(block.seqStart)}
                                 >
-                                    <div class="flex items-center gap-2">
-                                        {#if block.name}
-                                            <span class="rounded-full bg-white/45 px-2 py-0.5 text-sm font-semibold text-foreground">{block.name}</span>
-                                        {/if}
-                                    </div>
+                                    <BlockIcon size={14} class="shrink-0" aria-hidden="true" />
+                                    <span class="max-w-[45%] shrink-0 truncate font-medium text-foreground">{view.label}</span>
+                                    <span class="min-w-0 flex-1 truncate">{view.preview}</span>
+                                    {#if block.isError}
+                                        <CircleAlert size={14} class="shrink-0 text-accent-red" aria-label={t('detail.tool_failed')} />
+                                    {/if}
+                                    <ChevronRight size={13} class="shrink-0 group-open:rotate-90" aria-hidden="true" />
                                 </summary>
-                                <div class="px-3 pb-3">
+                                <div class="border-t border-border bg-card px-3.5 py-3">
                                     {#if block.callId}
                                         <div class="text-xs tracking-[0.2px] text-muted-foreground">{t('detail.call_id')}: {block.callId}</div>
                                     {/if}
                                     {#if MarkdownComponent}
-                                        <MarkdownComponent content={block.content} class={cn('pt-2', getMessageBlockVariant(block) === 'tool-result' && 'text-base leading-[1.45]')} />
+                                        <MarkdownComponent content={block.content} class="pt-2" />
                                     {:else}
                                         <pre class="message-content message-raw-content m-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere] rounded-sm bg-muted/72 p-2">{block.content}</pre>
                                     {/if}
