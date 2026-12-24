@@ -133,7 +133,7 @@ fn open_database(path: &Path) -> Result<ReadonlyDatabase, String> {
     open_readonly_sqlite(path, "OpenCode")
 }
 
-fn table_exists(connection: &Connection, table: &str) -> Result<bool, String> {
+pub(super) fn table_exists(connection: &Connection, table: &str) -> Result<bool, String> {
     connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
@@ -143,7 +143,7 @@ fn table_exists(connection: &Connection, table: &str) -> Result<bool, String> {
         .map_err(|e| format!("Failed to inspect OpenCode table {table}: {e}"))
 }
 
-fn table_columns(connection: &Connection, table: &str) -> Result<HashSet<String>, String> {
+pub(super) fn table_columns(connection: &Connection, table: &str) -> Result<HashSet<String>, String> {
     let mut statement = connection
         .prepare(&format!("PRAGMA table_info({table})"))
         .map_err(|e| format!("Failed to inspect OpenCode columns for {table}: {e}"))?;
@@ -601,7 +601,7 @@ fn parse_v2_messages(
     Ok(messages)
 }
 
-fn push_opencode_part(
+pub(super) fn push_opencode_part(
     messages: &mut Vec<SessionMessage>,
     role: &str,
     ts: Option<i64>,
@@ -740,7 +740,7 @@ fn push_opencode_part(
     }
 }
 
-fn opencode_timestamp_ms(value: &Value) -> Option<i64> {
+pub(super) fn opencode_timestamp_ms(value: &Value) -> Option<i64> {
     value
         .as_i64()
         .map(|raw| {

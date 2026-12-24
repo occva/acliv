@@ -8,7 +8,7 @@ acliv 是一个 AI CLI 会话历史查看器，帮助你在一个界面中浏览
 
 | 总结 | 功能 |
 | --- | --- |
-| 多 provider | 统一浏览 Claude Code、Codex、Gemini、OpenClaw、OpenCode、Pi、omp、DSH和 Hermes Agent 会话 |
+| 多 provider | 统一浏览 Claude Code、Codex、Gemini、OpenClaw、OpenCode、Pi、omp、DSH、Hermes Agent 和 ZCode 会话 |
 | 分类浏览 | 按项目和 Provider 分类，按最近活跃时间排序，支持 fork、分支和子代理会话 |
 | 全文搜索 | 搜索历史消息，支持相关度/最近排序、项目与时间范围筛选，以及命中片段跳转 |
 | 会话内容 | 展示 Markdown、代码块、Mermaid、thinking 和工具调用过程，可切换只看最终回答 |
@@ -43,8 +43,6 @@ npm run web:start
 ```
 
 默认访问地址为 `http://127.0.0.1:17860`。
-
-Hermes Agent 默认读取 `~/.hermes/state.db` 和 `profiles/*/state.db`，也支持 `HERMES_HOME`。可在设置中选择 Hermes 主目录、单个档案目录或 `state.db` 文件。会话只读，复制的恢复命令包含对应的 `--profile`。
 
 ## Linux 部署
 
@@ -82,8 +80,10 @@ sudo grep '^ACLIV_WEB_PASSWORD=' /opt/acliv/deploy/.env
 
 文档分类和索引见 [docs/readme.md](docs/readme.md)。
 
+## 致谢
+
+部分实现借鉴了 [Wake](https://github.com/iAmCorey/Wake)。
+
 ## License
 
 MIT
-
-Hermes Agent 的浅色和深色图标来自 [Wake](https://github.com/iAmCorey/Wake)，© 2026 Corey Chiu，使用 [MIT 许可证](https://github.com/iAmCorey/Wake/blob/main/LICENSE)。

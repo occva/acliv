@@ -250,7 +250,7 @@ fn is_allowed_history_file(provider: &str, source_path: &str) -> bool {
         ),
         "dsh" => name.starts_with("session."),
         "opencode" | "openclaw" => !is_shared_virtual_source(provider, source_path),
-        "hermes" => false,
+        "hermes" | "zcode" => false,
         _ => false,
     }
 }
@@ -429,7 +429,7 @@ fn collect_local_files(
                 }
             }
         }
-        "pi" | "openclaw" => {}
+        "pi" | "openclaw" | "zcode" => {}
         _ => {}
     }
 
@@ -787,6 +787,29 @@ fn check_tree_readable(root: &Path) -> Result<(), String> {
 }
 
 fn check_provider_scan_coverage(provider: &str, root: &Path) -> Result<(), String> {
+    if provider == "zcode" {
+        for path in [
+            root.join("cli/db"),
+            root.join("cli/db/db.sqlite"),
+            root.join("cli/db/db.sqlite-wal"),
+            root.join("cli/db/db.sqlite-shm"),
+            root.join("v2/tasks-index.sqlite"),
+            root.join("v2/tasks-index.sqlite-wal"),
+            root.join("v2/tasks-index.sqlite-shm"),
+        ] {
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() => {
+                    fs::File::open(&path)
+                        .map_err(|err| format!("无法读取 {}: {err}", path.display()))?;
+                }
+                Ok(meta) if meta.is_dir() => check_tree_readable(&path)?,
+                Ok(_) => return Err(format!("来源包含非普通文件: {}", path.display())),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(format!("无法读取 {}: {err}", path.display())),
+            }
+        }
+        return Ok(());
+    }
     if provider == "opencode" {
         fs::read_dir(root)
             .map_err(|err| format!("无法读取来源目录 {}: {err}", root.display()))?;

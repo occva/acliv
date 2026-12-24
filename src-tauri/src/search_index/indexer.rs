@@ -347,6 +347,27 @@ where
         if deferred.contains_key(provider) {
             continue;
         }
+        if provider == "zcode"
+            && key
+                .source_path
+                .split_once('#')
+                .is_none_or(|(database, _)| Path::new(database).is_file())
+        {
+            delete_indexed_session_row(&transaction, existing_record.session_row_id)?;
+            removed_sessions += 1;
+            changed_sessions.push(IndexedSourceRef {
+                provider_id: provider.to_string(),
+                source_path: key.source_path.clone(),
+            });
+            insert_sync_log(
+                &transaction,
+                key.source_id,
+                &key.source_path,
+                "deleted",
+                Some("Removed from ZCode task list or database"),
+            )?;
+            continue;
+        }
         if provider == "omp" && is_omp_ignored_source_path(&key.source_path) {
             delete_indexed_session_row(&transaction, existing_record.session_row_id)?;
             removed_sessions += 1;
@@ -1319,6 +1340,7 @@ fn provider_bucket(provider_id: &str) -> &'static str {
         "omp" => "omp Sessions",
         "dsh" => "DeepSeek Harness Sessions",
         "hermes" => "Hermes Agent Sessions",
+        "zcode" => "ZCode Sessions",
         _ => "Unknown Sessions",
     }
 }

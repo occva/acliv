@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use providers::{claude, codex, dsh, gemini, hermes, openclaw, opencode, pi};
+use providers::{claude, codex, dsh, gemini, hermes, openclaw, opencode, pi, zcode};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,6 +183,7 @@ fn scan_provider_sessions(
         "omp" => Ok(pi::scan_omp_sessions()),
         "dsh" => Ok(dsh::scan_sessions(deferred)),
         "hermes" => return hermes::scan_sessions_partial(),
+        "zcode" => zcode::scan_sessions(),
         other => Err(format!("Unsupported provider: {other}")),
     };
     result.map(|sessions| (sessions, false))
@@ -344,6 +345,9 @@ pub fn load_session_content(
     source_path: &str,
 ) -> Result<SessionContent, String> {
     let path = Path::new(source_path);
+    if provider_id == "zcode" {
+        return zcode::load_content(path);
+    }
     if matches!(provider_id, "pi" | "omp") {
         let (messages, stats) = pi::load_messages_with_stats(path)?;
         return Ok(SessionContent {
@@ -373,6 +377,7 @@ pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<Session
         "omp" => pi::load_messages(path),
         "dsh" => dsh::load_messages(path),
         "hermes" => hermes::load_messages(path),
+        "zcode" => zcode::load_messages(path),
         _ => Err(format!("Unsupported provider: {provider_id}")),
     }
 }
@@ -403,6 +408,9 @@ fn delete_session_inner(
 ) -> Result<bool, String> {
     if provider_id == "hermes" {
         return Err("Hermes Agent sessions are read-only".to_string());
+    }
+    if provider_id == "zcode" {
+        return Err("ZCode sessions are read-only".to_string());
     }
     let root = crate::paths::get_provider_base_dir(provider_id)?;
     delete_session_with_root(

@@ -77,6 +77,18 @@ pub(crate) fn collect_watch_targets() -> Vec<WatchTarget> {
                     push_target(&mut targets, provider, &base, true);
                 }
             }
+            "zcode" => {
+                push_target(&mut targets, provider, &base.join("cli/db"), true);
+                push_target(&mut targets, provider, &base.join("v2"), false);
+                let tasks = base.join("v2/tasks-index.sqlite");
+                for path in [
+                    tasks.clone(),
+                    PathBuf::from(format!("{}-wal", tasks.to_string_lossy())),
+                    PathBuf::from(format!("{}-shm", tasks.to_string_lossy())),
+                ] {
+                    push_target(&mut targets, provider, &path, false);
+                }
+            }
             "hermes" => {
                 if base.is_file() {
                     if let Some(parent) = base.parent() {
@@ -195,6 +207,24 @@ pub(crate) fn event_provider_matches(provider_id: &str, path: &Path) -> bool {
                 || path.starts_with(storage.join("message"))
                 || path.starts_with(storage.join("part"))
                 || path.starts_with(storage.join("session_diff"))
+        }
+        "zcode" => {
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default();
+            let db_file = matches!(
+                name,
+                "db.sqlite" | "db.sqlite-wal" | "db.sqlite-shm" | "db.sqlite-journal"
+            ) && path.starts_with(base.join("cli/db"));
+            let tasks_file = matches!(
+                name,
+                "tasks-index.sqlite"
+                    | "tasks-index.sqlite-wal"
+                    | "tasks-index.sqlite-shm"
+                    | "tasks-index.sqlite-journal"
+            ) && path.starts_with(base.join("v2"));
+            db_file || tasks_file
         }
         "openclaw" => path.starts_with(&base),
         "pi" | "omp" => {
@@ -355,6 +385,14 @@ pub(crate) fn collect_provider_files(provider_id: &str) -> Result<Vec<PathBuf>, 
                     walk_matching(&storage.join(directory), &mut files, |path| {
                         path.extension().and_then(|v| v.to_str()) == Some("json")
                     })?;
+                }
+            }
+        }
+        "zcode" => {
+            for database in [base.join("cli/db/db.sqlite"), base.join("v2/tasks-index.sqlite")] {
+                if database.is_file() {
+                    files.push(database.clone());
+                    push_sidecars(&database, &mut files);
                 }
             }
         }

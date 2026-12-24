@@ -860,6 +860,273 @@ mod tests {
     }
 
     #[test]
+    fn zcode_sessions_index_and_removed_tasks_are_pruned() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = SearchFixture::new();
+        let home = fixture._tempdir.path().join(".zcode");
+        let db_dir = home.join("cli/db");
+        fs::create_dir_all(&db_dir).expect("create zcode db dir");
+        let database = rusqlite::Connection::open(db_dir.join("db.sqlite")).expect("open zcode db");
+        database
+            .execute_batch(
+                r#"
+                CREATE TABLE session (
+                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
+                    directory TEXT NOT NULL, title TEXT NOT NULL,
+                    time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
+                    time_archived INTEGER,
+                    task_type TEXT NOT NULL DEFAULT 'interactive',
+                    title_source TEXT NOT NULL DEFAULT 'first_input'
+                );
+                CREATE TABLE message (
+                    id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+                    time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
+                    data TEXT NOT NULL, sequence INTEGER
+                );
+                CREATE TABLE part (
+                    id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL,
+                    time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
+                    data TEXT NOT NULL, sequence INTEGER
+                );
+                INSERT INTO session VALUES
+                    ('sess_keep', 'p', NULL, '/work/app', '保留会话', 1000, 5000, NULL, 'interactive', 'first_input'),
+                    ('sess_drop', 'p', NULL, '/work/app', '待删除会话', 1000, 4000, NULL, 'interactive', 'first_input');
+                INSERT INTO message VALUES
+                    ('m1', 'sess_keep', 1000, 1000, '{"role":"user","time":{"created":1000}}', 0),
+                    ('m2', 'sess_keep', 2000, 2000, '{"role":"assistant","time":{"created":2000}}', 1),
+                    ('m3', 'sess_drop', 1000, 1000, '{"role":"user","time":{"created":1000}}', 0);
+                INSERT INTO part VALUES
+                    ('p1', 'm1', 'sess_keep', 1000, 1000, '{"type":"text","text":"保留提问"}', 0),
+                    ('p2', 'm2', 'sess_keep', 2000, 2000, '{"type":"text","text":"保留回答"}', 0),
+                    ('p3', 'm3', 'sess_drop', 1000, 1000, '{"type":"text","text":"删除提问"}', 0);
+                "#,
+            )
+            .expect("write zcode fixture");
+        drop(database);
+
+        rebuild_index().expect("initial rebuild");
+        let sessions = list_indexed_sessions(20, Some("zcode")).expect("zcode sessions");
+        assert_eq!(sessions.len(), 2);
+        let keep = sessions
+            .iter()
+            .find(|session| session.session_id == "sess_keep")
+            .expect("kept session");
+        let messages = get_indexed_session_messages("zcode", &keep.source_path).expect("messages");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "保留提问");
+        assert_eq!(messages[1].content, "保留回答");
+
+        let tasks_dir = home.join("v2");
+        fs::create_dir_all(&tasks_dir).expect("create tasks dir");
+        let tasks = rusqlite::Connection::open(tasks_dir.join("tasks-index.sqlite"))
+            .expect("open tasks index");
+        tasks
+            .execute_batch(
+                r#"
+                CREATE TABLE tasks (task_id TEXT, deleted INTEGER, migration_source TEXT);
+                INSERT INTO tasks VALUES ('sess_drop', 1, NULL);
+                "#,
+            )
+            .expect("write tasks index");
+        drop(tasks);
+
+        assert!(has_index_changes().expect("tasks change detected").changed);
+        let refreshed = refresh_index().expect("refresh zcode");
+        assert_eq!(refreshed.removed_sessions, 1);
+        let sessions = list_indexed_sessions(20, Some("zcode")).expect("zcode sessions after prune");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, "sess_keep");
+        assert!(!sessions[0].source_missing);
+        let hits = search_content(
+            "保留提问",
+            10,
+            Some("zcode"),
+            None,
+            None,
+            Some("relevance"),
+        )
+        .expect("search zcode content")
+        .hits;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].message_role, "user");
+
+        // A temporarily missing ZCode database must not discard the indexed copy.
+        fs::remove_file(home.join("cli/db/db.sqlite")).expect("remove zcode db");
+        refresh_index().expect("refresh after zcode db disappears");
+        let sessions = list_indexed_sessions(20, Some("zcode")).expect("retained zcode copy");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, "sess_keep");
+        assert!(sessions[0].source_missing);
+    }
+
+    #[test]
+    fn zcode_history_cleanup_only_removes_index_copy() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = SearchFixture::new();
+        let home = fixture._tempdir.path().join(".zcode");
+        let db_dir = home.join("cli/db");
+        fs::create_dir_all(&db_dir).expect("create zcode db dir");
+        let db_path = db_dir.join("db.sqlite");
+        let database = rusqlite::Connection::open(&db_path).expect("open zcode db");
+        database
+            .execute_batch(
+                r#"
+                CREATE TABLE session (
+                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
+                    directory TEXT NOT NULL, title TEXT NOT NULL,
+                    time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
+                    time_archived INTEGER,
+                    task_type TEXT NOT NULL DEFAULT 'interactive',
+                    title_source TEXT NOT NULL DEFAULT 'first_input'
+                );
+                CREATE TABLE message (
+                    id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+                    time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
+                    data TEXT NOT NULL, sequence INTEGER
+                );
+                CREATE TABLE part (
+                    id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL,
+                    time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
+                    data TEXT NOT NULL, sequence INTEGER
+                );
+                INSERT INTO session VALUES
+                    ('sess_cleanup', 'p', NULL, '/work/app', '待清理会话', 1000, 5000, NULL, 'interactive', 'first_input');
+                INSERT INTO message VALUES
+                    ('m1', 'sess_cleanup', 1000, 1000, '{"role":"user","time":{"created":1000},"semantics":{"kind":"user_prompt","origin":"real_user"}}', 0),
+                    ('m2', 'sess_cleanup', 1500, 1500, '{"role":"user","time":{"created":1500},"semantics":{"kind":"system_reminder","transcriptVisibility":"hidden","source":"environment"}}', 1),
+                    ('m3', 'sess_cleanup', 2000, 2000, '{"role":"assistant","time":{"created":2000},"semantics":{"kind":"assistant_response","transcriptVisibility":"visible"}}', 2);
+                INSERT INTO part VALUES
+                    ('p1', 'm1', 'sess_cleanup', 1000, 1000, '{"type":"text","text":"清理检索关键字"}', 0),
+                    ('p2', 'm2', 'sess_cleanup', 1500, 1500, '{"type":"text","text":"隐藏提醒不应命中"}', 0),
+                    ('p3', 'm3', 'sess_cleanup', 2000, 2000, '{"type":"text","text":"清理回答"}', 0);
+                "#,
+            )
+            .expect("write zcode fixture");
+        drop(database);
+
+        rebuild_index().expect("rebuild");
+        assert_eq!(
+            search_content("清理检索关键字", 10, Some("zcode"), None, None, Some("relevance"))
+                .expect("search visible zcode content")
+                .hits
+                .len(),
+            1
+        );
+        assert_eq!(
+            search_content("隐藏提醒不应命中", 10, Some("zcode"), None, None, Some("relevance"))
+                .expect("search hidden zcode meta")
+                .hits
+                .len(),
+            0
+        );
+
+        let scan = scan_history_cleanup(HistoryCleanupScanRequest {
+            preset: Some("3m".to_string()),
+            provider_ids: vec!["zcode".to_string()],
+            ..Default::default()
+        })
+        .expect("scan zcode cleanup");
+        let candidate = scan
+            .candidates
+            .iter()
+            .find(|candidate| candidate.session_id == "sess_cleanup")
+            .expect("zcode cleanup candidate");
+        assert_eq!(candidate.category, "both");
+        assert!(candidate.has_index);
+        assert!(candidate.has_local);
+        assert!(candidate.selectable_index);
+        assert!(!candidate.selectable_files);
+        assert!(!candidate.file_delete_supported);
+
+        let err = execute_history_cleanup(HistoryCleanupExecuteRequest {
+            scan_token: scan.scan_token.clone(),
+            delete_files: true,
+            selected_ids: vec![candidate.id.clone()],
+        })
+        .expect_err("zcode shared database cannot delete source files");
+        assert!(!err.is_empty());
+
+        let result = execute_history_cleanup(HistoryCleanupExecuteRequest {
+            scan_token: scan.scan_token.clone(),
+            delete_files: false,
+            selected_ids: vec![candidate.id.clone()],
+        })
+        .expect("cleanup zcode index copy");
+        assert_eq!(result.completed_items, 1);
+        assert_eq!(result.deleted_db_sessions, 1);
+        assert_eq!(result.deleted_files, 0);
+        assert_eq!(result.excluded_sessions, 1);
+        assert!(db_path.is_file());
+        let source_connection = rusqlite::Connection::open(&db_path).expect("open zcode source");
+        let source_count: i64 = source_connection
+            .query_row("SELECT COUNT(*) FROM session WHERE id = 'sess_cleanup'", [], |row| row.get(0))
+            .expect("count source session");
+        assert_eq!(source_count, 1);
+        drop(source_connection);
+        assert!(search_content("清理检索关键字", 10, Some("zcode"), None, None, Some("relevance"))
+            .expect("search after cleanup")
+            .hits
+            .is_empty());
+        refresh_index().expect("refresh respects zcode cleanup exclusion");
+        assert!(list_indexed_sessions(10, Some("zcode"))
+            .expect("list after refresh")
+            .is_empty());
+    }
+
+    #[test]
+    fn zcode_manifest_and_watch_events_cover_database_and_tasks() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fixture = SearchFixture::new();
+        let home = fixture._tempdir.path().join(".zcode");
+        let db_dir = home.join("cli/db");
+        let tasks_dir = home.join("v2");
+        fs::create_dir_all(&db_dir).expect("create zcode db dir");
+        fs::create_dir_all(&tasks_dir).expect("create zcode tasks dir");
+        let database = db_dir.join("db.sqlite");
+        let database_wal = db_dir.join("db.sqlite-wal");
+        let tasks = tasks_dir.join("tasks-index.sqlite");
+        fs::write(&database, b"db").expect("write zcode db");
+        fs::write(&database_wal, b"wal").expect("write zcode wal");
+        fs::write(&tasks, b"tasks").expect("write zcode tasks");
+
+        let files = manifest::collect_provider_files("zcode").expect("collect zcode files");
+        assert!(files.contains(&database));
+        assert!(files.contains(&database_wal));
+        assert!(files.contains(&tasks));
+
+        let before = manifest::provider_manifest("zcode").expect("zcode manifest");
+        fs::write(&database, b"db-updated").expect("update zcode db");
+        let after = manifest::provider_manifest("zcode").expect("updated zcode manifest");
+        assert_ne!(before, after);
+
+        assert!(manifest::event_provider_matches("zcode", &database));
+        assert!(manifest::event_provider_matches("zcode", &database_wal));
+        assert!(manifest::event_provider_matches("zcode", &tasks));
+        assert!(!manifest::event_provider_matches(
+            "zcode",
+            &home.join("cli/db/unrelated.txt")
+        ));
+        assert!(!manifest::event_provider_matches(
+            "zcode",
+            &tasks_dir.join("config.json")
+        ));
+
+        let targets = manifest::collect_watch_targets();
+        assert!(targets.iter().any(|target| {
+            target.provider_id == "zcode" && target.path == db_dir && target.recursive
+        }));
+        assert!(targets.iter().any(|target| {
+            target.provider_id == "zcode" && target.path == tasks && !target.recursive
+        }));
+    }
+
+    #[test]
     fn stale_content_revision_triggers_reparse() {
         let _guard = env_lock()
             .lock()
@@ -1579,6 +1846,10 @@ mod tests {
                 (
                     "ACLIV_HERMES_DIR",
                     base.join(".hermes").to_string_lossy().as_ref(),
+                ),
+                (
+                    "ACLIV_ZCODE_DIR",
+                    base.join(".zcode").to_string_lossy().as_ref(),
                 ),
             ]);
 

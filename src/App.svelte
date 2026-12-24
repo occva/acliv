@@ -221,6 +221,7 @@
     omp: 'omp Sessions',
     dsh: 'DeepSeek Harness Sessions',
     hermes: 'Hermes Agent Sessions',
+    zcode: 'ZCode Sessions',
   };
 
   function formatTimestamp(ms?: number): string {
@@ -392,7 +393,7 @@
   let conversations = $state<ConvSummary[]>([]);
   let currentConversation = $state<any>(null);
   let stats = $state<Stats>({ projects_count: 0, conversations_count: 0, messages_count: 0 });
-  const sources = ['claude', 'codex', 'gemini', 'openclaw', 'opencode', 'pi', 'omp', 'dsh', 'hermes'];
+  const sources = ['claude', 'codex', 'gemini', 'openclaw', 'opencode', 'pi', 'omp', 'dsh', 'hermes', 'zcode'];
   let currentSource = $state(getStoredSource() ?? sources[0]);
 
   // UI State
@@ -1525,7 +1526,7 @@
   }
 
   function canDeleteSession(session: SessionMeta | null): boolean {
-      if (!session?.sourcePath || session.providerId === 'hermes') return false;
+      if (!session?.sourcePath || session.providerId === 'hermes' || session.providerId === 'zcode') return false;
       const databaseBacked = (session.providerId === 'opencode' || session.providerId === 'openclaw')
           && session.sourcePath.includes('#');
       return !databaseBacked;
@@ -1861,6 +1862,7 @@
       }
       const kind = (block.kind || '').trim().toLowerCase();
       if (kind === 'compact_summary') return { label: t('detail.compact_summary'), preview, icon: ListTree };
+      if (kind === 'meta') return { label: t('detail.meta'), preview, icon: ScrollText };
       const role = block.role.toLowerCase();
       if (role === 'developer') return { label: t('detail.developer'), preview, icon: Info };
       if (role === 'system') return { label: t('detail.meta'), preview, icon: ScrollText };
@@ -3360,6 +3362,7 @@
           omp: 'omp',
           dsh: 'DeepSeek Harness',
           hermes: 'Hermes Agent',
+          zcode: 'ZCode',
       } as Record<string, string>)[providerId] ?? providerId;
   }
 
@@ -3513,6 +3516,7 @@
           omp: 'omp.png',
           dsh: 'deepseek.png',
           hermes: theme === 'dark' ? 'hermes.png' : 'hermes-light.png',
+          zcode: 'zcode.png',
       };
       return `./brands/${filenames[source] ?? 'claude-code.png'}`;
   }

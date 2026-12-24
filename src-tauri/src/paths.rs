@@ -77,6 +77,14 @@ const PROVIDERS: &[ProviderDefinition] = &[
         data_subdir: "",
         default_kind: ProviderDefaultKind::HomeHidden,
     },
+    ProviderDefinition {
+        id: "zcode",
+        name: "ZCode",
+        env_var: "ACLIV_ZCODE_DIR",
+        hidden_dir_name: ".zcode",
+        data_subdir: "",
+        default_kind: ProviderDefaultKind::HomeHidden,
+    },
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -146,6 +154,28 @@ fn app_data_dir() -> PathBuf {
 
 fn config_path() -> PathBuf {
     app_data_dir().join("config.json")
+}
+
+fn normalize_zcode_home(path: PathBuf) -> PathBuf {
+    for rel in ["cli/db/db.sqlite", "cli/db", "cli"] {
+        if path.ends_with(rel) {
+            let depth = Path::new(rel).components().count();
+            return path
+                .ancestors()
+                .nth(depth)
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map_or_else(|| path.clone(), Path::to_path_buf);
+        }
+    }
+    path
+}
+
+fn normalize_provider_dir(provider_id: &str, path: PathBuf, leaf: &str) -> PathBuf {
+    if provider_id == "zcode" {
+        normalize_zcode_home(path)
+    } else {
+        normalize_data_dir(path, leaf)
+    }
 }
 
 fn normalize_data_dir(path: PathBuf, leaf: &str) -> PathBuf {
@@ -231,6 +261,15 @@ fn resolve_provider_default(definition: &ProviderDefinition) -> PathBuf {
             }
         }
     }
+    if definition.id == "zcode" {
+        if let Some(dir) = env_dir("ZCODE_STORAGE_DIR") {
+            let normalized = normalize_zcode_home(dir);
+            if normalized.join("cli/db/db.sqlite").is_file() {
+                return normalized;
+            }
+        }
+        return home_dir().join(".zcode");
+    }
     if definition.id == "openclaw" {
         if let Some(state) = env_dir("OPENCLAW_STATE_DIR") {
             let agents = state.join("agents");
@@ -266,7 +305,7 @@ fn resolve_provider_default(definition: &ProviderDefinition) -> PathBuf {
 fn resolve_provider_path(definition: &ProviderDefinition) -> (PathBuf, String, Option<PathBuf>) {
     if let Some(path) = env_dir(definition.env_var) {
         return (
-            normalize_data_dir(path, definition.data_subdir),
+            normalize_provider_dir(definition.id, path, definition.data_subdir),
             "env".to_string(),
             None,
         );
@@ -279,7 +318,8 @@ fn resolve_provider_path(definition: &ProviderDefinition) -> (PathBuf, String, O
         .map(|value| value.trim())
         .filter(|value| !value.is_empty())
     {
-        let override_path = normalize_data_dir(PathBuf::from(path), definition.data_subdir);
+        let override_path =
+            normalize_provider_dir(definition.id, PathBuf::from(path), definition.data_subdir);
         return (
             override_path.clone(),
             "override".to_string(),
@@ -334,7 +374,8 @@ pub fn set_provider_path(provider_id: &str, path: &str) -> Result<ProviderPathIn
         return Err("Path is required".to_string());
     }
 
-    let normalized = normalize_data_dir(PathBuf::from(trimmed), definition.data_subdir);
+    let normalized =
+        normalize_provider_dir(definition.id, PathBuf::from(trimmed), definition.data_subdir);
     if !normalized.exists() {
         return Err(format!("Path not found: {}", normalized.display()));
     }
@@ -412,6 +453,12 @@ pub fn get_dsh_sessions_dir() -> PathBuf {
         .unwrap_or_else(|_| resolve_provider_dir("ACLIV_DSH_DIR", ".dsh", "sessions"))
 }
 
+pub fn get_zcode_home_dir() -> PathBuf {
+    get_provider_base_dir("zcode").unwrap_or_else(|_| {
+        resolve_provider_default(provider_definition("zcode").expect("zcode provider"))
+    })
+}
+
 pub fn get_provider_base_dir(provider_id: &str) -> Result<PathBuf, String> {
     let definition = provider_definition(provider_id)
         .ok_or_else(|| format!("Unsupported provider: {provider_id}"))?;
@@ -428,4 +475,28 @@ pub fn get_search_index_dir() -> PathBuf {
 
 pub fn get_search_db_path() -> PathBuf {
     get_search_index_dir().join("search.db")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_zcode_home;
+    use std::path::PathBuf;
+
+    #[test]
+    fn normalizes_zcode_nested_data_paths_to_home() {
+        let home = PathBuf::from("/Users/demo/.zcode");
+        assert_eq!(
+            normalize_zcode_home(home.join("cli/db/db.sqlite")),
+            home
+        );
+        assert_eq!(normalize_zcode_home(home.join("cli/db")), home);
+        assert_eq!(normalize_zcode_home(home.join("cli")), home);
+        assert_eq!(normalize_zcode_home(home.clone()), home);
+        let isolated = PathBuf::from("/tmp/zcode-copy/data.sqlite");
+        assert_eq!(normalize_zcode_home(isolated.clone()), isolated);
+        assert_eq!(
+            normalize_zcode_home(PathBuf::from("cli/db")),
+            PathBuf::from("cli/db")
+        );
+    }
 }
