@@ -21,6 +21,12 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
+branch="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
+if [[ "$branch" != "master" ]]; then
+  echo "Publish from master so tag CI and release workflows can resolve the commit (current: ${branch:-detached})." >&2
+  exit 1
+fi
+
 "$repo_root/scripts/assert-version.sh" "$version"
 "$repo_root/scripts/assert-release-notes.sh" "$repo_root/docs/releases/v$version.md"
 gh auth status
@@ -38,4 +44,4 @@ git tag "$tag"
 git push --atomic origin HEAD "refs/tags/$tag"
 
 echo "Release tag pushed: $tag"
-echo "GitHub Actions will build and upload all desktop release assets."
+echo "GitHub Actions will publish the macOS release assets and the ${version} Docker image."

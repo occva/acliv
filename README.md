@@ -50,7 +50,7 @@ cargo run -p acliv-web
 ./scripts/build-release-macos.sh --version 1.0.30 --notes-file docs/releases/v1.0.30.md
 ```
 
-发布流水线为 `.github/workflows/release.yml`；
+发布流水线为 `.github/workflows/release.yml`（macOS 桌面）和 `.github/workflows/docker-release.yml`（GHCR Web 镜像）。成熟版本在 `master` 上提交版本号和发布说明后，执行 `./scripts/publish-release.sh --version <x.y.z>` 推送提交与 `v<x.y.z>` 标签，由 Actions 生成桌面发布并推送版本镜像。历史镜像补发可在 Docker Release 工作流中通过 `version` 输入触发。
 
 仅启动前端的开发服务器：`cd web/frontend && npm run dev`。Web 服务默认访问地址为 `http://127.0.0.1:17860`。
 

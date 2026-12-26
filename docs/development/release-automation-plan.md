@@ -267,6 +267,8 @@ Git hooks 调用 Bash 检查脚本，因此 macOS 开发环境无需安装 Power
 
 ## 6. GitHub Actions 策略
 
+> 现状（2026-12-26）：桌面端已从 Tauri 迁移为 GPUI macOS 单平台发布，详见 `docs/research/gpui-migration-plan.md` §6.5–§6.8 与 `assets/skills/acliv-release-automation/SKILL.md`；Docker 触发策略见 6.2 的现状说明。
+
 ### 6.1 桌面端 `release.yml`
 
 触发：
@@ -298,8 +300,9 @@ release body 来源：
 
 保持现有基础逻辑，但策略要在实现中明确：
 
-- 由 `master` 触发；`workflow_dispatch` 用于指定版本 backfill 或设置 `push=false` 做多架构构建验证（不推送镜像），`v*` tag push 不重复触发构建
-- 发布提交根据同一提交上的版本 tag，一次构建同时发布版本标签与 `latest`/`stable`
+- 现状：`master` 推送构建连续镜像（`sha-<7>` + `latest`）；`v*` tag 推送构建正式版本镜像（版本标签 + `v` 前缀标签 + `sha-<7>`，且仅当该 tag 为最新版本时更新 `latest`/`stable`）；同一提交同时推送分支与 tag 时分支运行跳过，避免重复构建与 `latest`/`stable` 回退
+- `workflow_dispatch` 指定 `version` 时按该 tag 提交 backfill 版本标签（不动 `latest`/`stable`）；不指定版本或设置 `push=false` 可做构建验证（不推送镜像）
+- 详细行为见 `.github/workflows/docker-release.yml` 与 `assets/skills/acliv-release-automation/SKILL.md`
 - 镜像标签策略：
   - `ghcr.io/occva/acliv:vX.Y.Z`
   - `ghcr.io/occva/acliv:latest`
