@@ -136,17 +136,18 @@ jobs:
       - name: Verify updater signing secrets
         shell: bash
         env:
-          ACLIV_SIGNING_PRIVATE_KEY: ${{ secrets.ACLIV_SIGNING_PRIVATE_KEY }}
+          # The minisign key used by the old Tauri updater is compatible; reuse it until renamed.
+          ACLIV_SIGNING_PRIVATE_KEY: ${{ secrets.ACLIV_SIGNING_PRIVATE_KEY || secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           if [[ -z "${ACLIV_SIGNING_PRIVATE_KEY:-}" ]]; then
-            echo "ACLIV_SIGNING_PRIVATE_KEY secret is required for updater artifacts." >&2
+            echo "ACLIV_SIGNING_PRIVATE_KEY (or legacy TAURI_SIGNING_PRIVATE_KEY) secret is required for updater artifacts." >&2
             exit 1
           fi
 
       - name: Build GPUI bundle and update feed
         env:
-          ACLIV_SIGNING_PRIVATE_KEY: ${{ secrets.ACLIV_SIGNING_PRIVATE_KEY }}
-          ACLIV_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.ACLIV_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ACLIV_SIGNING_PRIVATE_KEY: ${{ secrets.ACLIV_SIGNING_PRIVATE_KEY || secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          ACLIV_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.ACLIV_SIGNING_PRIVATE_KEY_PASSWORD || secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           version="${{ steps.version.outputs.version }}"
