@@ -99,9 +99,11 @@ jobs:
             echo 'Select master or push a v* tag.' >&2
             exit 1
           fi
-          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
-          echo "build_ref=$build_ref" >> "$GITHUB_OUTPUT"
-          echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
+          {
+            echo "enabled=$enabled"
+            echo "build_ref=$build_ref"
+            echo "image_tag=$image_tag"
+          } >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare
