@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "acliv-core"
-version = "1.0.30"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "acliv-desktop"
-version = "1.0.30"
+version = "1.1.0"
 dependencies = [
  "acliv-core",
  "base64 0.22.1",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "acliv-release-tool"
-version = "1.0.30"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "minisign",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "acliv-web"
-version = "1.0.30"
+version = "1.1.0"
 dependencies = [
  "acliv-core",
  "axum",
