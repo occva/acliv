@@ -1,35 +1,35 @@
-#!/usr/bin/env sh
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 
-changed_files="$(git diff --cached --name-only)"
+# Report both sides of a rename so moving a file also checks its former package.
+git diff --cached --name-status --no-renames -z | (
+  frontend=0 core=0 desktop=0 web=0 release_tool=0 versions=0
+  while IFS= read -r -d '' status && IFS= read -r -d '' path; do
+    case "$path" in
+      dist/*|release/*|target/*|*/target/*|web/frontend/dist/*|web/frontend/dist-ssr/*|web/frontend/node_modules/*|web/frontend/.svelte-kit/*|web/frontend/.vite/*|*.dmg|*.app/*|*.app.tar.gz|*.app.tar.gz.sig)
+        if [[ "$status" != D ]]; then
+          echo "Blocked build artifact: $path" >&2
+          exit 1
+        fi
+        continue ;;
+    esac
+    case "$path" in
+      web/frontend/package.json|web/frontend/package-lock.json|Cargo.toml|Cargo.lock|crates/*/Cargo.toml|web/backend/Cargo.toml) versions=1 ;;
+    esac
+    case "$path" in
+      web/frontend/*) frontend=1 ;;
+      src/*|resources/*) desktop=1 ;;
+      web/backend/*) web=1 ;;
+      crates/acliv-core/*) core=1 desktop=1 web=1 ;;
+      crates/acliv-release-tool/*) release_tool=1 ;;
+      Cargo.toml|Cargo.lock) core=1 desktop=1 web=1 release_tool=1 ;;
+    esac
+  done
 
-if [ -z "$changed_files" ]; then
-  exit 0
-fi
-
-echo "$changed_files" | grep -E '^(dist/|release/|src-tauri/target/)' >/dev/null 2>&1 && {
-  echo "Blocked: do not commit dist/, release/, or src-tauri/target/ artifacts."
-  exit 1
-}
-
-needs_frontend_check=0
-needs_rust_check=0
-needs_version_check=0
-
-echo "$changed_files" | grep -E '^(src/|public/)' >/dev/null 2>&1 && needs_frontend_check=1
-echo "$changed_files" | grep -E '^src-tauri/' >/dev/null 2>&1 && needs_rust_check=1
-echo "$changed_files" | grep -E '^(package.json|src-tauri/Cargo.toml|src-tauri/tauri.conf.json)$' >/dev/null 2>&1 && needs_version_check=1
-
-if [ "$needs_frontend_check" -eq 1 ]; then
-  ./scripts/check.sh --scope local
-fi
-
-if [ "$needs_rust_check" -eq 1 ] && [ "$needs_frontend_check" -eq 0 ]; then
-  cargo check --manifest-path src-tauri/Cargo.toml
-fi
-
-if [ "$needs_version_check" -eq 1 ]; then
-  ./scripts/assert-version.sh
-fi
-
-exit 0
+  if (( versions )); then ./scripts/assert-version.sh; fi
+  if (( frontend )); then (cd web/frontend && npx svelte-check); fi
+  if (( core )); then cargo check --locked -p acliv-core --features desktop; fi
+  if (( desktop )); then cargo check --locked -p acliv-desktop; fi
+  if (( web )); then cargo check --locked -p acliv-web; fi
+  if (( release_tool )); then cargo check --locked -p acliv-release-tool; fi
+)

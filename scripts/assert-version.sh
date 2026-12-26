@@ -24,17 +24,20 @@ function cargoLockVersion(path, name) {
   return match[1];
 }
 
-const packageJson = readJson('package.json');
-const packageLock = readJson('package-lock.json');
+const packageJson = readJson('web/frontend/package.json');
+const packageLock = readJson('web/frontend/package-lock.json');
 const versions = new Map([
-  ['package.json', packageJson.version],
-  ['package-lock.json', packageLock.version],
-  ['package-lock.json packages[""]', packageLock.packages?.['']?.version],
-  ['src-tauri/Cargo.toml', cargoManifestVersion('src-tauri/Cargo.toml')],
-  ['src-tauri/Cargo.lock', cargoLockVersion('src-tauri/Cargo.lock', 'acliv')],
-  ['src-tauri/web/Cargo.toml', cargoManifestVersion('src-tauri/web/Cargo.toml')],
-  ['src-tauri/web/Cargo.lock', cargoLockVersion('src-tauri/web/Cargo.lock', 'acliv-web')],
-  ['src-tauri/tauri.conf.json', readJson('src-tauri/tauri.conf.json').version],
+  ['web/frontend/package.json', packageJson.version],
+  ['web/frontend/package-lock.json', packageLock.version],
+  ['web/frontend/package-lock.json packages[""]', packageLock.packages?.['']?.version],
+  ['Cargo.toml', cargoManifestVersion('Cargo.toml')],
+  ['crates/acliv-core/Cargo.toml', cargoManifestVersion('crates/acliv-core/Cargo.toml')],
+  ['crates/acliv-release-tool/Cargo.toml', cargoManifestVersion('crates/acliv-release-tool/Cargo.toml')],
+  ['web/backend/Cargo.toml', cargoManifestVersion('web/backend/Cargo.toml')],
+  ['Cargo.lock (acliv-core)', cargoLockVersion('Cargo.lock', 'acliv-core')],
+  ['Cargo.lock (acliv-desktop)', cargoLockVersion('Cargo.lock', 'acliv-desktop')],
+  ['Cargo.lock (acliv-release-tool)', cargoLockVersion('Cargo.lock', 'acliv-release-tool')],
+  ['Cargo.lock (acliv-web)', cargoLockVersion('Cargo.lock', 'acliv-web')],
 ]);
 
 const expected = process.env.EXPECTED_VERSION || packageJson.version;

@@ -31,18 +31,8 @@ dist-ssr/
 /deploy/app_data/
 /deploy/empty/
 
-# Rust / Tauri
+# Rust
 target/
-src-tauri/target/
-src-tauri/gen/
-src-tauri/bin/
-
-# Keep only the project logo assets under src-tauri/icons
-src-tauri/icons/**
-!src-tauri/icons/
-!src-tauri/icons/icon.png
-!src-tauri/icons/icon.ico
-!src-tauri/icons/icon.icns
 
 # Legacy Python (if any left)
 __pycache__/

@@ -22,13 +22,16 @@ run_step() {
   "$@"
 }
 
-run_step "svelte-check" npx svelte-check
-run_step "cargo check (desktop)" cargo check --manifest-path src-tauri/Cargo.toml
+run_step "svelte-check" bash -c 'cd web/frontend && npx svelte-check'
+run_step "cargo check (core)" cargo check -p acliv-core --features desktop
+run_step "cargo check (GPUI desktop)" cargo check --locked -p acliv-desktop
+run_step "cargo check (release tool)" cargo check -p acliv-release-tool
 if [[ "$scope" == "push" || "$scope" == "release" ]]; then
-  run_step "cargo test" cargo test --manifest-path src-tauri/Cargo.toml
+  run_step "cargo test (core)" cargo test -p acliv-core --features desktop
+  run_step "cargo test (desktop)" cargo test --locked -p acliv-desktop
 fi
 if [[ "$scope" == "release" ]]; then
-  run_step "cargo check (web)" cargo check --manifest-path src-tauri/web/Cargo.toml
+  run_step "cargo check (web)" cargo check -p acliv-web
 fi
 
 echo "Check complete: $scope"

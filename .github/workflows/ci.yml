@@ -48,30 +48,22 @@ jobs:
             workflow:
               - '.github/workflows/**'
             frontend:
-              - 'package.json'
-              - 'package-lock.json'
-              - 'index.html'
-              - 'svelte.config.js'
-              - 'tsconfig.json'
-              - 'vite.config.ts'
-              - 'public/**'
-              - 'src/**'
+              - 'web/frontend/**'
               - 'scripts/**'
             desktop:
-              - 'src-tauri/Cargo.toml'
-              - 'src-tauri/Cargo.lock'
-              - 'src-tauri/build.rs'
-              - 'src-tauri/tauri.conf.json'
-              - 'src-tauri/capabilities/**'
-              - 'src-tauri/gen/**'
-              - 'src-tauri/src/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'src/**'
+              - 'resources/**'
+              - 'crates/acliv-core/**'
+              - 'crates/acliv-release-tool/**'
               - 'scripts/**'
             web:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'crates/acliv-core/**'
+              - 'web/backend/**'
               - 'scripts/**'
-              - 'src-tauri/web/**'
-              - 'src-tauri/src/paths.rs'
-              - 'src-tauri/src/session_manager/**'
-              - 'src-tauri/src/search_index/**'
 
   workflow-lint:
     name: Workflow lint
@@ -107,32 +99,29 @@ jobs:
         with:
           node-version: 20
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: web/frontend/package-lock.json
 
       - name: Install frontend dependencies
+        working-directory: web/frontend
         run: npm ci --prefer-offline --no-audit
 
       - name: Run Svelte diagnostics
+        working-directory: web/frontend
         run: npx svelte-check
 
       - name: Build frontend
+        working-directory: web/frontend
         run: npm run build
 
   rust-desktop:
     name: Desktop Rust checks
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Install Tauri system dependencies
-        uses: awalsh128/cache-apt-pkgs-action@v2.1.0
-        with:
-          packages: libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
-          version: 1.0
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -140,22 +129,31 @@ jobs:
       - name: Compute Rust dependency cache key
         id: rust-cache-key
         shell: bash
-        run: echo "key=$(node scripts/rust-cache-key.mjs src-tauri/Cargo.toml src-tauri/Cargo.lock)" >> "$GITHUB_OUTPUT"
+        run: echo "key=$(node scripts/rust-cache-key.mjs Cargo.toml crates/acliv-core/Cargo.toml crates/acliv-release-tool/Cargo.toml web/backend/Cargo.toml Cargo.lock)" >> "$GITHUB_OUTPUT"
 
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: . -> target
           shared-key: ci-desktop
           key: deps-${{ steps.rust-cache-key.outputs.key }}
           add-rust-environment-hash-key: false
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
 
-      - name: Check desktop
-        run: cargo check --locked --manifest-path src-tauri/Cargo.toml
+      - name: Check core
+        run: cargo check --locked -p acliv-core --features desktop
 
-      - name: Test desktop
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Check GPUI desktop
+        run: cargo check --locked -p acliv-desktop
+
+      - name: Check release tool
+        run: cargo check --locked -p acliv-release-tool
+
+      - name: Test core
+        run: cargo test --locked -p acliv-core --features desktop
+
+      - name: Test GPUI desktop
+        run: cargo test --locked -p acliv-desktop
 
   rust-web:
     name: Web Rust checks
@@ -173,19 +171,22 @@ jobs:
       - name: Compute Rust dependency cache key
         id: rust-cache-key
         shell: bash
-        run: echo "key=$(node scripts/rust-cache-key.mjs src-tauri/web/Cargo.toml src-tauri/web/Cargo.lock)" >> "$GITHUB_OUTPUT"
+        run: echo "key=$(node scripts/rust-cache-key.mjs Cargo.toml crates/acliv-core/Cargo.toml crates/acliv-release-tool/Cargo.toml web/backend/Cargo.toml Cargo.lock)" >> "$GITHUB_OUTPUT"
 
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri/web -> target
+          workspaces: . -> target
           shared-key: ci-web
           key: deps-${{ steps.rust-cache-key.outputs.key }}
           add-rust-environment-hash-key: false
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
 
       - name: Check web server
-        run: cargo check --locked --manifest-path src-tauri/web/Cargo.toml
+        run: cargo check --locked -p acliv-web
+
+      - name: Test web server
+        run: cargo test --locked -p acliv-web
 
   gate:
     name: CI Gate

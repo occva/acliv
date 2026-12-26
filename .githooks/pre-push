@@ -1,7 +1,6 @@
 #!/usr/bin/env sh
 set -eu
 
+./scripts/assert-version.sh
 ./scripts/check.sh --scope push
-cargo check --manifest-path src-tauri/web/Cargo.toml
-
-exit 0
+cargo check --locked -p acliv-web

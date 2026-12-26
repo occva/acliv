@@ -27,22 +27,34 @@ function Invoke-Step {
 }
 
 Invoke-Step -Name 'svelte-check' -Action {
-  npx svelte-check
+  Push-Location (Join-Path $RepoRoot 'web\frontend')
+  try { npx svelte-check } finally { Pop-Location }
 }
 
-Invoke-Step -Name 'cargo check (desktop)' -Action {
-  cargo check --manifest-path src-tauri/Cargo.toml
+Invoke-Step -Name 'cargo check (core)' -Action {
+  cargo check -p acliv-core --features desktop
+}
+
+Invoke-Step -Name 'cargo check (GPUI desktop)' -Action {
+  cargo check -p acliv-desktop
+}
+
+Invoke-Step -Name 'cargo check (release tool)' -Action {
+  cargo check -p acliv-release-tool
 }
 
 if ($Scope -in @('push', 'release')) {
-  Invoke-Step -Name 'cargo test' -Action {
-    cargo test --manifest-path src-tauri/Cargo.toml
+  Invoke-Step -Name 'cargo test (core)' -Action {
+    cargo test -p acliv-core --features desktop
+  }
+  Invoke-Step -Name 'cargo test (desktop)' -Action {
+    cargo test -p acliv-desktop
   }
 }
 
 if ($Scope -eq 'release') {
   Invoke-Step -Name 'cargo check (web)' -Action {
-    cargo check --manifest-path src-tauri/web/Cargo.toml
+    cargo check -p acliv-web
   }
 }
 

@@ -40,11 +40,11 @@ function replaceFirst(content, pattern, label) {
   return content.replace(pattern, `$1${version}$2`);
 }
 
-update('package.json', content =>
+update('web/frontend/package.json', content =>
   replaceFirst(content, /^(\s*"version"\s*:\s*")[^"]+(")/m, 'package.json version')
 );
 
-update('package-lock.json', content => {
+update('web/frontend/package-lock.json', content => {
   let updated = replaceFirst(
     content,
     /^(\s*\{\s*"name"\s*:\s*"acliv"\s*,\s*"version"\s*:\s*")[^"]+(")/s,
@@ -58,24 +58,22 @@ update('package-lock.json', content => {
   return updated;
 });
 
-for (const path of ['src-tauri/Cargo.toml', 'src-tauri/web/Cargo.toml']) {
+for (const path of [
+  'Cargo.toml',
+  'crates/acliv-core/Cargo.toml',
+  'crates/acliv-release-tool/Cargo.toml',
+  'web/backend/Cargo.toml',
+]) {
   update(path, content =>
     replaceFirst(content, /^(\s*version\s*=\s*")[^"]+(")/m, `${path} package version`)
   );
 }
 
-for (const [path, name] of [
-  ['src-tauri/Cargo.lock', 'acliv'],
-  ['src-tauri/web/Cargo.lock', 'acliv-web'],
-]) {
+for (const name of ['acliv-web', 'acliv-core', 'acliv-desktop', 'acliv-release-tool']) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(`(\\[\\[package\\]\\]\\s+name\\s*=\\s*"${escaped}"\\s+version\\s*=\\s*")[^"]+(")`);
-  update(path, content => replaceFirst(content, pattern, `${path} ${name} version`));
+  update('Cargo.lock', content => replaceFirst(content, pattern, `Cargo.lock ${name} version`));
 }
-
-update('src-tauri/tauri.conf.json', content =>
-  replaceFirst(content, /^(\s*"version"\s*:\s*")[^"]+(")/m, 'Tauri config version')
-);
 NODE
 
 "$repo_root/scripts/assert-version.sh" "$version"

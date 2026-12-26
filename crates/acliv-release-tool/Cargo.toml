@@ -1,0 +1,15 @@
+[package]
+name = "acliv-release-tool"
+version = "1.0.30"
+description = "ACLIV release signing helper"
+edition = "2021"
+rust-version = "1.100"
+license = "MIT"
+
+[dependencies]
+base64 = "0.22.1"
+minisign = "0.7.0"
+
+[dev-dependencies]
+minisign-verify = "0.2.5"
+tempfile = "3"

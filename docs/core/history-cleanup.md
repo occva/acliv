@@ -153,6 +153,6 @@
 
 ## 核对现状的项目入口
 
-- [路径和数据库位置](../src-tauri/src/paths.rs) · [来源扫描、去重与删除边界](../src-tauri/src/session_manager/mod.rs) · [Claude](../src-tauri/src/session_manager/providers/claude.rs) · [Codex](../src-tauri/src/session_manager/providers/codex.rs)
-- [Gemini](../src-tauri/src/session_manager/providers/gemini.rs) · [Pi/OMP](../src-tauri/src/session_manager/providers/pi.rs) · [DSH](../src-tauri/src/session_manager/providers/dsh.rs) · [OpenCode](../src-tauri/src/session_manager/providers/opencode.rs) · [OpenClaw](../src-tauri/src/session_manager/providers/openclaw.rs) · [Hermes](../src-tauri/src/session_manager/providers/hermes.rs) · [Docker 只读挂载](../deploy/install.sh)
-- [增量同步与重建](../src-tauri/src/search_index/indexer.rs) · [表结构和全文索引](../src-tauri/src/search_index/schema.rs) · [同步与删除的现有测试](../src-tauri/src/search_index/mod.rs) · [列表和详情读取路径](../src/App.svelte)
+- [路径和数据库位置](../crates/acliv-core/src/paths.rs) · [来源扫描、去重与删除边界](../crates/acliv-core/src/session_manager/mod.rs) · [Claude](../crates/acliv-core/src/session_manager/providers/claude.rs) · [Codex](../crates/acliv-core/src/session_manager/providers/codex.rs)
+- [Gemini](../crates/acliv-core/src/session_manager/providers/gemini.rs) · [Pi/OMP](../crates/acliv-core/src/session_manager/providers/pi.rs) · [DSH](../crates/acliv-core/src/session_manager/providers/dsh.rs) · [OpenCode](../crates/acliv-core/src/session_manager/providers/opencode.rs) · [OpenClaw](../crates/acliv-core/src/session_manager/providers/openclaw.rs) · [Hermes](../crates/acliv-core/src/session_manager/providers/hermes.rs) · [Docker 只读挂载](../deploy/install.sh)
+- [增量同步与重建](../crates/acliv-core/src/search_index/indexer.rs) · [表结构和全文索引](../crates/acliv-core/src/search_index/schema.rs) · [同步与删除的现有测试](../crates/acliv-core/src/search_index/mod.rs) · [列表和详情读取路径](../src/App.svelte)

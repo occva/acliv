@@ -2,7 +2,6 @@
 
 acliv 是一个 AI CLI 会话历史查看器，帮助你在一个界面中浏览、搜索和继续不同 AI 编程工具产生的本地会话。
 
-支持 Windows、macOS 桌面端，以及适合 Linux 服务器部署的 Web 模式。
 
 ## 功能
 
@@ -28,21 +27,32 @@ acliv 是一个 AI CLI 会话历史查看器，帮助你在一个界面中浏览
 
 环境要求：Node.js 18+、Rust stable。
 
-```bash
-npm install
-npm exec tauri dev
-```
-
-macOS 和 Windows 的桌面版统一使用 `src-tauri/icons` 下的图标资源，开发版与
-Release 版保持相同的应用名称和图标。macOS 正式版打包不再额外生成分层图标资源。
-
-启动 Web 模式：
+桌面端（根目录 Cargo 包）：
 
 ```bash
-npm run web:start
+./scripts/run-dev-macos.sh   # macOS：构建并打开 ACLIV.app（推荐）
+cargo run                    # 直接运行裸二进制
 ```
 
-默认访问地址为 `http://127.0.0.1:17860`。
+
+Web 前端/后端：
+
+```bash
+cd web/frontend
+npm ci
+cd ../..
+npm --prefix web/frontend run build
+cargo run -p acliv-web
+```
+构建可发布的 macOS `.app`/DMG、更新包和 `acliv-update.json`：
+
+```bash
+./scripts/build-release-macos.sh --version 1.0.30 --notes-file docs/releases/v1.0.30.md
+```
+
+发布流水线为 `.github/workflows/release.yml`；
+
+仅启动前端的开发服务器：`cd web/frontend && npm run dev`。Web 服务默认访问地址为 `http://127.0.0.1:17860`。
 
 ## Linux 部署
 
@@ -64,18 +74,21 @@ sudo grep '^ACLIV_WEB_PASSWORD=' /opt/acliv/deploy/.env
 
 ```text
 .
+├── Cargo.toml                # 根桌面包 acliv-desktop + Cargo workspace
+├── src/                      # GPUI 桌面端：app / ui / services / theme / config
+├── resources/                # 桌面图标与更新公钥
+├── web/
+│   ├── frontend/             # Svelte Web 前端（package.json / src / public / Vite）
+│   └── backend/              # Axum Web 服务（REST / 鉴权）
+├── crates/
+│   ├── acliv-core/src/       # 共享核心：session_manager / search_index / paths
+│   │                         # （desktop feature：terminal / watcher）
+│   └── acliv-release-tool/   # macOS 更新包 minisign 签名工具
 ├── assets/screenshots/       # README 截图
-├── deploy/                   # Docker 与 Linux 部署
+├── deploy/                   # Docker 与 Linux 部署（保留现有 install.sh URL）
 ├── docs/                     # 分类文档与发布说明
-├── public/                   # 图标与全局样式
-├── scripts/                  # 检查、构建与发布脚本
-├── src/                      # Svelte 前端
-├── src-tauri/
-│   ├── src/
-│   │   ├── session_manager/  # Provider 会话解析
-│   │   └── search_index/     # 搜索索引
-│   └── web/                  # 独立 Web 服务
- └── .github/workflows/        # CI 与发布工作流
+├── scripts/                  # 检查、版本、发布脚本
+└── .github/workflows/        # CI 与 GPUI macOS 发布流水线
  ```
 
 文档分类和索引见 [docs/readme.md](docs/readme.md)。

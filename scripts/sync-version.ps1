@@ -109,24 +109,29 @@ function Set-CargoLockPackageVersion {
   Write-Utf8NoBom -FilePath $FilePath -Content $updated
 }
 
-$packageJson = Join-Path $RepoRoot 'package.json'
-$packageLock = Join-Path $RepoRoot 'package-lock.json'
-$tauriDir = Join-Path $RepoRoot 'src-tauri'
-$webDir = Join-Path $tauriDir 'web'
-$cargoToml = Join-Path $tauriDir 'Cargo.toml'
-$cargoLock = Join-Path $tauriDir 'Cargo.lock'
+$packageJson = Join-Path $RepoRoot 'web\frontend\package.json'
+$packageLock = Join-Path $RepoRoot 'web\frontend\package-lock.json'
+$coreDir = Join-Path $RepoRoot 'crates\acliv-core'
+$desktopManifest = Join-Path $RepoRoot 'Cargo.toml'
+$releaseToolDir = Join-Path $RepoRoot 'crates\acliv-release-tool'
+$webDir = Join-Path $RepoRoot 'web\backend'
+$cargoLock = Join-Path $RepoRoot 'Cargo.lock'
+$coreCargoToml = Join-Path $coreDir 'Cargo.toml'
+$desktopCargoToml = $desktopManifest
+$releaseToolCargoToml = Join-Path $releaseToolDir 'Cargo.toml'
 $webCargoToml = Join-Path $webDir 'Cargo.toml'
-$webCargoLock = Join-Path $webDir 'Cargo.lock'
-$tauriConfig = Join-Path $tauriDir 'tauri.conf.json'
 
 Set-JsonVersion -FilePath $packageJson -NewVersion $Version
 if (Test-Path $packageLock) {
   Set-PackageLockVersion -FilePath $packageLock -NewVersion $Version
 }
-Set-CargoVersion -FilePath $cargoToml -NewVersion $Version
-Set-CargoLockPackageVersion -FilePath $cargoLock -PackageName 'acliv' -NewVersion $Version
+Set-CargoVersion -FilePath $coreCargoToml -NewVersion $Version
+Set-CargoVersion -FilePath $desktopCargoToml -NewVersion $Version
+Set-CargoVersion -FilePath $releaseToolCargoToml -NewVersion $Version
 Set-CargoVersion -FilePath $webCargoToml -NewVersion $Version
-Set-CargoLockPackageVersion -FilePath $webCargoLock -PackageName 'acliv-web' -NewVersion $Version
-Set-JsonVersion -FilePath $tauriConfig -NewVersion $Version
+Set-CargoLockPackageVersion -FilePath $cargoLock -PackageName 'acliv-core' -NewVersion $Version
+Set-CargoLockPackageVersion -FilePath $cargoLock -PackageName 'acliv-desktop' -NewVersion $Version
+Set-CargoLockPackageVersion -FilePath $cargoLock -PackageName 'acliv-release-tool' -NewVersion $Version
+Set-CargoLockPackageVersion -FilePath $cargoLock -PackageName 'acliv-web' -NewVersion $Version
 
 Write-Host "Version files synced: $Version" -ForegroundColor Green

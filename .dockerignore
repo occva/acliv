@@ -14,9 +14,9 @@ deploy/.install.*
 deploy/app_data
 node_modules
 release
-src-tauri/target
-src-tauri/web/target
+target/
 dist
 dev_error.log
-src-tauri/build_error.log
-src-tauri/error.log
+
+web/frontend/node_modules
+web/frontend/dist

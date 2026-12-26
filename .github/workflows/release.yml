@@ -1,4 +1,4 @@
-name: Desktop Release
+name: Desktop Release (GPUI macOS)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag, for example v1.0.18"
+        description: "Release tag, for example v1.0.30"
         required: true
         type: string
       publish:
@@ -51,11 +51,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$RELEASE_TAG" != v* ]]; then
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
             echo "Expected tag like v1.2.3, got: $RELEASE_TAG" >&2
             exit 1
           fi
-          release_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
+          release_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$RELEASE_TAG" --jq .sha)"
           run_id=""
           for _ in {1..60}; do
             run_id="$(gh run list \
@@ -75,101 +75,11 @@ jobs:
           fi
           gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status --interval 5
 
-  windows-release:
-    runs-on: windows-latest
-    if: github.event_name == 'workflow_dispatch'
-    timeout-minutes: 30
-    env:
-      CARGO_TERM_COLOR: always
-    steps:
-      - name: Checkout release tag
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ env.RELEASE_TAG }}
-          fetch-depth: 1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 20
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Compute Rust dependency cache key
-        id: rust-cache-key
-        shell: bash
-        run: |
-          if [[ -f scripts/rust-cache-key.mjs ]]; then
-            key="$(node scripts/rust-cache-key.mjs src-tauri/Cargo.toml src-tauri/Cargo.lock)"
-          else
-            key="${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}"
-          fi
-          echo "key=deps-${key:0:16}" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-          shared-key: release-windows
-          key: ${{ steps.rust-cache-key.outputs.key }}
-          add-rust-environment-hash-key: false
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-
-      - name: Install NSIS
-        shell: pwsh
-        run: choco install nsis -y --no-progress
-
-      - name: Install frontend dependencies
-        shell: pwsh
-        run: npm ci --prefer-offline --no-audit
-
-      - name: Derive release version
-        id: version
-        shell: pwsh
-        run: |
-          $tag = "${env:RELEASE_TAG}"
-          if (-not $tag.StartsWith('v')) {
-            throw "Expected tag ref like v1.2.3, got: $tag"
-          }
-          $version = $tag.Substring(1)
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
-      - name: Verify updater signing secrets
-        shell: pwsh
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
-            throw 'TAURI_SIGNING_PRIVATE_KEY secret is required for updater artifacts.'
-          }
-
-      - name: Build release artifacts
-        shell: pwsh
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: ./scripts/build-release.ps1 -Version ${{ steps.version.outputs.version }} -AllowDirty
-
-      - name: Validate release notes
-        shell: pwsh
-        run: ./scripts/assert-release-notes.ps1 -Path release/v${{ steps.version.outputs.version }}/release-notes-v${{ steps.version.outputs.version }}.md
-
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-windows
-          path: release/v${{ steps.version.outputs.version }}/*
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-
   macos-release:
-    name: macos-release (x64 + arm64)
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    name: macos-release (Apple Silicon)
+    needs:
+      - verify-ci
+    runs-on: macos-15
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
@@ -177,44 +87,42 @@ jobs:
       - name: Checkout release tag
         uses: actions/checkout@v7
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           fetch-depth: 1
+
+      - name: Assert Apple Silicon runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -s)" != "Darwin" || "$(uname -m)" != "arm64" ]]; then
+            echo "GPUI desktop releases require a macOS arm64 runner" >&2
+            uname -a
+            exit 1
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
           node-version: 20
-          cache: npm
-          cache-dependency-path: package-lock.json
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Rust cross targets
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Compute Rust dependency cache key
         id: rust-cache-key
         shell: bash
         run: |
-          if [[ -f scripts/rust-cache-key.mjs ]]; then
-            key="$(node scripts/rust-cache-key.mjs src-tauri/Cargo.toml src-tauri/Cargo.lock)"
-          else
-            key="${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}"
-          fi
+          key="$(node scripts/rust-cache-key.mjs Cargo.toml crates/acliv-core/Cargo.toml crates/acliv-release-tool/Cargo.toml web/backend/Cargo.toml Cargo.lock)"
           echo "key=deps-${key:0:16}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
-          shared-key: release-macos
+          workspaces: . -> target
+          shared-key: release-macos-gpui
           key: ${{ steps.rust-cache-key.outputs.key }}
           add-rust-environment-hash-key: false
           save-if: ${{ github.ref == 'refs/heads/master' }}
-
-      - name: Install frontend dependencies
-        run: npm ci --prefer-offline --no-audit
 
       - name: Derive and verify release version
         id: version
@@ -223,55 +131,45 @@ jobs:
           set -euo pipefail
           version="${RELEASE_TAG#v}"
           ./scripts/assert-version.sh "$version"
-          ./scripts/assert-release-notes.sh "docs/releases/v${version}.md"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Verify updater signing secrets
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          ACLIV_SIGNING_PRIVATE_KEY: ${{ secrets.ACLIV_SIGNING_PRIVATE_KEY }}
         run: |
-          set -euo pipefail
-          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY}" ]]; then
-            echo "TAURI_SIGNING_PRIVATE_KEY secret is required for updater artifacts." >&2
+          if [[ -z "${ACLIV_SIGNING_PRIVATE_KEY:-}" ]]; then
+            echo "ACLIV_SIGNING_PRIVATE_KEY secret is required for updater artifacts." >&2
             exit 1
           fi
 
-      - name: Build macOS bundles
+      - name: Build GPUI bundle and update feed
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ACLIV_SIGNING_PRIVATE_KEY: ${{ secrets.ACLIV_SIGNING_PRIVATE_KEY }}
+          ACLIV_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.ACLIV_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            npm run tauri build -- --target "$target" --bundles app,dmg
-          done
+          version="${{ steps.version.outputs.version }}"
+          ./scripts/build-release-macos.sh \
+            --version "$version" \
+            --notes-file "docs/releases/v${version}.md" \
+            --output-dir "release/v${version}"
 
-      - name: Collect macOS artifacts
+      - name: Verify release artifacts
         shell: bash
         run: |
           set -euo pipefail
           version="${{ steps.version.outputs.version }}"
-          release_dir="release/v${version}"
-          mkdir -p "$release_dir"
-          for entry in "aarch64-apple-darwin:arm64" "x86_64-apple-darwin:x64"; do
-            target="${entry%%:*}"
-            arch="${entry##*:}"
-            bundle_root="src-tauri/target/${target}/release/bundle"
-            dmg_path="$(find "$bundle_root/dmg" -maxdepth 1 -name '*.dmg' -type f -print -quit)"
-            tar_path="$(find "$bundle_root/macos" -maxdepth 1 -name '*.tar.gz' -type f -print -quit)"
-            if [[ -z "$dmg_path" || ! -f "$dmg_path" ]]; then
-              echo "Missing macOS .dmg installer for $arch" >&2
-              exit 1
-            fi
-            if [[ -z "$tar_path" || ! -f "$tar_path.sig" ]]; then
-              echo "Missing macOS updater .tar.gz or .sig for $arch" >&2
-              exit 1
-            fi
-            cp "$dmg_path" "$release_dir/acliv-v${version}-macos-${arch}.dmg"
-            cp "$tar_path" "$release_dir/acliv-v${version}-macos-${arch}.tar.gz"
-            cp "$tar_path.sig" "$release_dir/acliv-v${version}-macos-${arch}.tar.gz.sig"
-          done
+          dir="release/v${version}"
+          test -f "$dir/acliv-v${version}-macos-arm64.app.tar.gz"
+          test -f "$dir/acliv-v${version}-macos-arm64.app.tar.gz.sig"
+          test -f "$dir/acliv-v${version}-macos-arm64.dmg"
+          test -f "$dir/acliv-update.json"
+          node -e "const m=require('./$dir/acliv-update.json'); if(m.format!==1||m.version!==process.argv[1]||!m.targets['darwin-aarch64']?.signature) process.exit(1)" "$version"
+          if [[ -f "$dir/latest.json" ]]; then
+            echo "latest.json must not be generated by the GPUI release pipeline" >&2
+            exit 1
+          fi
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v7
@@ -286,7 +184,6 @@ jobs:
     name: Publish GitHub Release
     needs:
       - verify-ci
-      - windows-release
       - macos-release
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch' && inputs.publish
@@ -306,49 +203,6 @@ jobs:
           path: release/v${{ steps.version.outputs.version }}
           merge-multiple: true
 
-      - name: Generate latest.json
-        env:
-          REPO: ${{ github.repository }}
-          TAG: ${{ env.RELEASE_TAG }}
-        run: |
-          set -euo pipefail
-          VERSION="${TAG#v}"
-          PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          ASSETS="release/v${VERSION}"
-          BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
-          ls \
-            "$ASSETS/acliv-v${VERSION}-x64-en-us.msi" \
-            "$ASSETS/acliv-v${VERSION}-x64-en-us.msi.sig" \
-            "$ASSETS/acliv-v${VERSION}-macos-x64.tar.gz" \
-            "$ASSETS/acliv-v${VERSION}-macos-x64.tar.gz.sig" \
-            "$ASSETS/acliv-v${VERSION}-macos-arm64.tar.gz" \
-            "$ASSETS/acliv-v${VERSION}-macos-arm64.tar.gz.sig" >/dev/null
-          WIN_SIG="$(tr -d '\r\n' < "$ASSETS/acliv-v${VERSION}-x64-en-us.msi.sig")"
-          MAC_X64_SIG="$(tr -d '\r\n' < "$ASSETS/acliv-v${VERSION}-macos-x64.tar.gz.sig")"
-          MAC_ARM64_SIG="$(tr -d '\r\n' < "$ASSETS/acliv-v${VERSION}-macos-arm64.tar.gz.sig")"
-          cat > "$ASSETS/latest.json" <<JSON
-          {
-            "version": "${VERSION}",
-            "notes": "Release ${TAG}",
-            "pub_date": "${PUB_DATE}",
-            "platforms": {
-              "windows-x86_64": {
-                "signature": "${WIN_SIG}",
-                "url": "${BASE_URL}/acliv-v${VERSION}-x64-en-us.msi"
-              },
-              "darwin-x86_64": {
-                "signature": "${MAC_X64_SIG}",
-                "url": "${BASE_URL}/acliv-v${VERSION}-macos-x64.tar.gz"
-              },
-              "darwin-aarch64": {
-                "signature": "${MAC_ARM64_SIG}",
-                "url": "${BASE_URL}/acliv-v${VERSION}-macos-arm64.tar.gz"
-              }
-            }
-          }
-          JSON
-          jq empty "$ASSETS/latest.json"
-
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -357,14 +211,7 @@ jobs:
           fail_on_unmatched_files: true
           body_path: release/v${{ steps.version.outputs.version }}/release-notes-v${{ steps.version.outputs.version }}.md
           files: |
-            release/v${{ steps.version.outputs.version }}/acliv-v${{ steps.version.outputs.version }}.exe
-            release/v${{ steps.version.outputs.version }}/acliv-v${{ steps.version.outputs.version }}-x64-setup.exe
-            release/v${{ steps.version.outputs.version }}/acliv-v${{ steps.version.outputs.version }}-x64-en-us.msi
-            release/v${{ steps.version.outputs.version }}/acliv-v${{ steps.version.outputs.version }}-x64-en-us.msi.sig
-            release/v${{ steps.version.outputs.version }}/acliv-v${{ steps.version.outputs.version }}-macos-x64.dmg
-            release/v${{ steps.version.outputs.version }}/acliv-v${{ steps.version.outputs.version }}-macos-x64.tar.gz
-            release/v${{ steps.version.outputs.version }}/acliv-v${{ steps.version.outputs.version }}-macos-x64.tar.gz.sig
+            release/v${{ steps.version.outputs.version }}/acliv-v${{ steps.version.outputs.version }}-macos-arm64.app.tar.gz
+            release/v${{ steps.version.outputs.version }}/acliv-v${{ steps.version.outputs.version }}-macos-arm64.app.tar.gz.sig
             release/v${{ steps.version.outputs.version }}/acliv-v${{ steps.version.outputs.version }}-macos-arm64.dmg
-            release/v${{ steps.version.outputs.version }}/acliv-v${{ steps.version.outputs.version }}-macos-arm64.tar.gz
-            release/v${{ steps.version.outputs.version }}/acliv-v${{ steps.version.outputs.version }}-macos-arm64.tar.gz.sig
-            release/v${{ steps.version.outputs.version }}/latest.json
+            release/v${{ steps.version.outputs.version }}/acliv-update.json

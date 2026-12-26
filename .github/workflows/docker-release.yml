@@ -8,18 +8,11 @@ on:
       - ".github/workflows/docker-release.yml"
       - ".dockerignore"
       - "deploy/**"
-      - "package.json"
-      - "package-lock.json"
-      - "index.html"
-      - "svelte.config.js"
-      - "tsconfig.json"
-      - "vite.config.ts"
-      - "public/**"
-      - "src/**"
-      - "src-tauri/web/**"
-      - "src-tauri/src/paths.rs"
-      - "src-tauri/src/session_manager/**"
-      - "src-tauri/src/search_index/**"
+      - "web/frontend/**"
+      - "web/backend/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/acliv-core/**"
   workflow_dispatch:
     inputs:
       version:
@@ -120,14 +113,6 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.build_ref }}
           persist-credentials: false
-
-      - name: Use the dispatch revision's Dockerfile for backfills
-        if: inputs.version != ''
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh api -H 'Accept: application/vnd.github.raw+json' \
-            "repos/$GITHUB_REPOSITORY/contents/deploy/Dockerfile?ref=$GITHUB_SHA" > deploy/Dockerfile
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4

@@ -8,29 +8,19 @@ ARG ACLIV_IMAGE_TAG=latest
 ARG ACLIV_BUILD_REF=unknown
 
 FROM ${NODE_IMAGE} AS frontend-builder
-WORKDIR /app
+WORKDIR /app/web/frontend
 ENV npm_config_cache=/root/.npm
 
-COPY package.json package-lock.json ./
+COPY web/frontend/package.json web/frontend/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --prefer-offline --no-audit
 
-COPY index.html svelte.config.js tsconfig.json vite.config.ts ./
-COPY public ./public
-COPY src ./src
+COPY web/frontend/index.html web/frontend/svelte.config.js web/frontend/tsconfig.json web/frontend/vite.config.ts ./
+COPY web/frontend/public ./public
+COPY web/frontend/src ./src
 
 RUN --mount=type=cache,target=/root/.npm \
     npm run build
-
-FROM ${RUST_IMAGE} AS manifest-normalizer
-WORKDIR /manifests
-COPY src-tauri/web/Cargo.toml src-tauri/web/Cargo.lock ./
-RUN set -eu; \
-    awk 'BEGIN { done=0 } !done && /^version = "/ { print "version = \"0.0.0\""; done=1; next } { print }' \
-      Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml; \
-    awk 'prev == "name = \"acliv-web\"" && /^version = "/ { print "version = \"0.0.0\""; prev=$0; next } { print } { prev=$0 }' \
-      Cargo.lock > Cargo.lock.tmp && mv Cargo.lock.tmp Cargo.lock; \
-    touch -t 200001010000 Cargo.toml Cargo.lock
 
 FROM ${RUST_IMAGE} AS backend-builder
 ARG CARGO_BUILD_JOBS
@@ -41,26 +31,34 @@ ENV CARGO_NET_RETRY=8 \
     CARGO_HTTP_TIMEOUT=600 \
     CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
 
-COPY --from=manifest-normalizer /manifests/Cargo.toml /manifests/Cargo.lock ./src-tauri/web/
-RUN --mount=type=cache,id=acliv-cargo-registry,target=/root/.cargo/registry,sharing=locked \
-    --mount=type=cache,id=acliv-cargo-git,target=/root/.cargo/git,sharing=locked <<'EOF'
-set -eu
-mkdir -p src-tauri/web/src
-printf "fn main() {}\n" > src-tauri/web/src/main.rs
-cargo build --locked --release --manifest-path src-tauri/web/Cargo.toml
-rm -f src-tauri/web/src/main.rs
-EOF
+COPY Cargo.toml Cargo.lock ./
+COPY crates/acliv-core/Cargo.toml ./crates/acliv-core/Cargo.toml
+COPY crates/acliv-release-tool/Cargo.toml ./crates/acliv-release-tool/Cargo.toml
+COPY web/backend/Cargo.toml ./web/backend/Cargo.toml
 
-COPY src-tauri/web ./src-tauri/web
-COPY src-tauri/src/paths.rs ./src-tauri/src/paths.rs
-COPY src-tauri/src/session_manager ./src-tauri/src/session_manager
-COPY src-tauri/src/search_index ./src-tauri/src/search_index
+# Build the Web binary and its dependencies first with stub sources so dependency
+# compilation is cached separately from source changes.
+RUN set -eu; \
+    mkdir -p src crates/acliv-core/src crates/acliv-release-tool/src web/backend/src; \
+    printf 'pub fn main() {}\n' > crates/acliv-core/src/lib.rs; \
+    printf 'fn main() {}\n' > src/main.rs; \
+    printf 'fn main() {}\n' > crates/acliv-release-tool/src/main.rs; \
+    printf 'fn main() {}\n' > web/backend/src/main.rs
+
 RUN --mount=type=cache,id=acliv-cargo-registry,target=/root/.cargo/registry,sharing=locked \
-    --mount=type=cache,id=acliv-cargo-git,target=/root/.cargo/git,sharing=locked <<'EOF'
+    --mount=type=cache,id=acliv-cargo-git,target=/root/.cargo/git,sharing=locked \
+    cargo build --locked --release ${CARGO_BUILD_JOBS:+--jobs="$CARGO_BUILD_JOBS"} -p acliv-web
+
+COPY crates/acliv-core/src ./crates/acliv-core/src
+COPY web/backend/src ./web/backend/src
+
+RUN --mount=type=cache,id=acliv-cargo-registry,target=/root/.cargo/registry,sharing=locked \
+    --mount=type=cache,id=acliv-cargo-git,target=/root/.cargo/git,sharing=locked \
+    <<'EOF'
 set -eu
-touch src-tauri/web/src/main.rs
-cargo build --locked --release ${CARGO_BUILD_JOBS:+--jobs="$CARGO_BUILD_JOBS"} --manifest-path src-tauri/web/Cargo.toml
-binary=src-tauri/web/target/release/acliv-web
+touch crates/acliv-core/src/lib.rs web/backend/src/main.rs
+cargo build --locked --release ${CARGO_BUILD_JOBS:+--jobs="$CARGO_BUILD_JOBS"} -p acliv-web
+binary=target/release/acliv-web
 size="$(wc -c < "$binary")"
 echo "Built Web binary: $binary ($size bytes)"
 test "$size" -gt 1000000
@@ -100,7 +98,7 @@ RUN apk add --no-cache ca-certificates curl su-exec \
     && addgroup -g 1000 -S app \
     && adduser -u 1000 -S -G app app
 
-COPY --from=frontend-builder --chown=app:app /app/dist /app/dist
+COPY --from=frontend-builder --chown=app:app /app/web/frontend/dist /app/dist
 COPY --from=backend-builder --chown=app:app /app/acliv-web /app/acliv-web
 COPY --chown=app:app deploy/docker-entrypoint.sh /app/docker-entrypoint.sh
 
