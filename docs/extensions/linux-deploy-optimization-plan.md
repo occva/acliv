@@ -36,10 +36,15 @@ docker rm -f acliv  # 删除容器，保留配置和 acliv_app_data 数据卷
 | --- | --- |
 | 只允许本机访问 | `sudo env BIND_HOST=127.0.0.1 bash` |
 | 更改端口 | `sudo env ACLIV_PORT=17861 bash` |
+| 允许官方 Skill 通过可信内网 HTTP 连接 | `sudo env ACLIV_WEB_SKILL_ALLOW_HTTP=1 bash` |
 | 跟随 master | `sudo env ACLIV_VERSION=latest bash` |
 | 恢复正式版渠道 | `sudo env ACLIV_VERSION=stable bash` |
 | 本次指定版本 | `sudo env ACLIV_VERSION=1.0.20 bash` |
 | 指定会话所属用户 | `sudo env ACLIV_HOST_HOME=/home/alice bash` |
+
+`ACLIV_WEB_SKILL_ALLOW_HTTP` 默认为 `0`，官方 Skill 只允许 HTTPS 和本机回环 HTTP。需要远程 HTTP 时，在服务端 `.env` 中设为 `1`，重新运行安装命令重建容器，再给 Agent 配置 `ACLIV_BASE_URL=http://服务器IP:17860`。修改 `.env` 后只执行 `docker restart` 不会重新加载配置。服务器和 Skill 都需要更新到支持此开关的版本。
+
+该开关由官方 Skill 在登录前检查，不改变浏览器访问方式或 Web 监听端口。HTTP 下密码和历史内容可被截获，服务端返回的配置也可被篡改。仅在可信网络中开启，公网请使用 HTTPS 或可信隧道。
 
 首次安装时，脚本在调用 sudo 的用户或当前用户的主目录中查找会话。支持 Claude、Codex、Gemini、OpenClaw、OpenCode、Pi、OMP、DSH 和 Hermes Agent。脚本只读挂载会话目录及对应的归档、索引和数据库文件。要自定义路径，可在 `.env` 中填写工具根目录，例如 `CODEX_DIR=/home/alice/.codex`。留空表示自动查找，设为 `off` 可停用。修改后重新运行安装命令。
 

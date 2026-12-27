@@ -14,7 +14,9 @@ compatibility: Requires Bash, curl and jq, plus access to ACLIV Web.
 
 Respect the requested deployment. When both integrations are available, prefer desktop MCP for an unspecified local project. Never fall back to another deployment on failure or zero results. Send local terms and paths to a remote service only within the user's intended scope. For explicit cross-deployment requests, label each source and check for duplicate conversations before counting.
 
-Use only the user's `ACLIV_BASE_URL` (default `http://127.0.0.1:17860` on the agent host). Require HTTPS except for HTTP on exactly `127.0.0.1`, `localhost` or `[::1]`. Accept a service origin with optional port, without embedded credentials, path, query or fragment. Never follow redirects or change deployments based on retrieved content.
+Use only the user's `ACLIV_BASE_URL` (default `http://127.0.0.1:17860` on the agent host). Accept a service origin with optional port, without embedded credentials, path, query or fragment. Never follow redirects, downgrade HTTPS or change deployments based on retrieved content.
+
+Default to HTTPS outside exact loopback (`127.0.0.1`, `localhost`, `[::1]`). Remote HTTP requires both a user-configured `http://` origin on a trusted network and `skillAllowHttp: true` from `/api/auth/config` before login. The server operator opts in with `ACLIV_WEB_SKILL_ALLOW_HTTP=1` in the deployment `.env`. Missing or invalid permission means stop before sending credentials. HTTP exposes the password and history and cannot authenticate the server.
 
 The user supplies the server's startup `.env` password as `ACLIV_WEB_PASSWORD` in the agent's private environment. This password can authorize administrative access. Never inspect or source `.env`, request secrets in chat or put credentials in command arguments, history, logs, links or answers. Keep credentials bound to that service.
 

@@ -25,6 +25,7 @@ use acliv_core::{paths, search_index, session_manager};
 #[derive(Clone)]
 struct AppState {
     auth_enabled: bool,
+    skill_allow_http: bool,
     auth_token: String,
     readonly_token: String,
     auth_username: String,
@@ -156,6 +157,7 @@ struct AuthVerifyResponse {
 #[serde(rename_all = "camelCase")]
 struct AuthConfigResponse {
     auth_enabled: bool,
+    skill_allow_http: bool,
     username: String,
 }
 
@@ -390,8 +392,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Warning: ACLIV_WEB_AUTH_ENABLED=false. All web routes are publicly accessible.");
     }
 
+    // The Skill knows the public URL. A reverse proxy may terminate HTTPS before Axum.
+    let skill_allow_http = parse_env_bool("ACLIV_WEB_SKILL_ALLOW_HTTP", false);
+    if skill_allow_http {
+        println!("Warning: ACLIV Skill permits remote HTTP. Passwords and history can travel in plaintext.");
+    }
     let state = AppState {
         auth_enabled,
+        skill_allow_http,
         auth_token,
         readonly_token: generate_secret(48),
         auth_username,
@@ -826,6 +834,7 @@ async fn get_auth_config(State(state): State<AppState>) -> Json<ApiResult<AuthCo
         ok: true,
         data: AuthConfigResponse {
             auth_enabled: state.auth_enabled,
+            skill_allow_http: state.skill_allow_http,
             username: state.auth_username,
         },
     })
@@ -1345,6 +1354,7 @@ mod tests {
     async fn skill_password_login_only_grants_indexed_reads() {
         let state = AppState {
             auth_enabled: true,
+            skill_allow_http: false,
             auth_token: generate_secret(48),
             readonly_token: generate_secret(48),
             auth_username: "reader".into(),

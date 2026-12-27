@@ -2,7 +2,9 @@
 
 ## Connect once
 
-Use a fresh private Bash session with curl ≥ 7.55 and jq ≥ 1.6. Run blocks in order as needed. Stop on any failure. The user configures `ACLIV_BASE_URL` and the server's startup `ACLIV_WEB_PASSWORD` through secure environment settings. No separate token is required. Use an HTTPS origin or exact loopback HTTP. In a container, loopback reaches the container itself. Never enable tracing or print variables. Close the session after use.
+Use a fresh private Bash session with curl ≥ 7.55 and jq ≥ 1.6. Run blocks in order as needed. Stop on any failure. The user configures `ACLIV_BASE_URL` and the server's startup `ACLIV_WEB_PASSWORD` through secure environment settings. No separate token is required. In a container, loopback reaches the container itself. Never enable tracing or print variables. Close the session after use.
+
+Use HTTPS or exact loopback HTTP by default. Only use a remote `http://` URL explicitly configured by the user on a trusted network. The server must also enable `ACLIV_WEB_SKILL_ALLOW_HTTP=1`. Check the public auth configuration before sending credentials. HTTP allows interception and tampering, including changes to this configuration. Never retry HTTPS failures over HTTP.
 
 The helper accepts only the listed routes under `/api/`. GET arguments are encoded individually. Login and three search POSTs take JSON. Health returns `{ok:true}` directly. Other successes wrap `data` with `ok:true`. Curl rejects HTTP errors and jq checks for one success and HTTP 200. Keep raw output inside pipelines or shell variables. Only the login encoder receives the password via its environment. Curl reads the JSON and Bearer header from separate input streams.
 
@@ -18,7 +20,7 @@ acliv_http() {
   local route=$1 header='' body='' arg
   local -a opts=()
   shift
-  [[ $base =~ ^(https://[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*|http://(127\.0\.0\.1|localhost)|https?://\[::1\])(:[0-9]{1,5})?$ ]] || {
+  [[ $base =~ ^https?://([a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*|\[::1\])(:[0-9]{1,5})?$ ]] || {
     echo 'Check ACLIV_BASE_URL (trusted service origin required)' >&2; return 1; }
   case $route in
     health|auth/config|app/version) ;;
@@ -48,12 +50,17 @@ acliv_http() {
       else error("Expected ACLIV success") end'
 }
 acliv_connect() {
-  local acliv_user token
+  local acliv_user token remote_http=false
   acliv_token=''
+  acliv_origin=''
+  if [[ $base == http://* && ! $base =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?$ ]]; then
+    remote_http=true
+  fi
   [[ -n ${ACLIV_WEB_PASSWORD-} ]] || { echo 'Configure ACLIV_WEB_PASSWORD securely' >&2; return 1; }
   acliv_http health || return 1
-  acliv_user=$(acliv_http auth/config | jq -ce '
-    if .authEnabled==true and (.username|type)=="string" and (.username|length)>0
+  acliv_user=$(acliv_http auth/config | jq -ce --argjson remote "$remote_http" '
+    if $remote and .skillAllowHttp!=true then error("Remote HTTP disabled. Use HTTPS or enable ACLIV_WEB_SKILL_ALLOW_HTTP on a trusted server.")
+    elif .authEnabled==true and (.username|type)=="string" and (.username|length)>0
     then .username else error("Authenticated ACLIV required") end') || return 1
   acliv_origin=$base
   token=$(acliv_http auth/login | jq -er '
