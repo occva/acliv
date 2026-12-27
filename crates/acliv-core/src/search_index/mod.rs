@@ -379,15 +379,32 @@ pub fn search_content(
     project_path: Option<&str>,
     sort_by: Option<&str>,
 ) -> Result<SearchContentResult, String> {
+    search_content_page(query, limit, 0, provider_id, since_ts, project_path, sort_by)
+}
+
+pub fn search_content_page(
+    query: &str,
+    limit: usize,
+    offset: usize,
+    provider_id: Option<&str>,
+    since_ts: Option<i64>,
+    project_path: Option<&str>,
+    sort_by: Option<&str>,
+) -> Result<SearchContentResult, String> {
     if !search_db_exists() {
         return Ok(query::empty_search_result());
     }
 
-    let connection = db::open_readonly_connection()?;
+    let mut connection = db::open_readonly_connection()?;
+    // Count and page must see the same snapshot even if the GUI refreshes the index.
+    let snapshot = connection
+        .transaction()
+        .map_err(|e| format!("Failed to start search read: {e}"))?;
     query::search_content(
-        &connection,
+        &snapshot,
         query,
         limit,
+        offset,
         provider_id,
         since_ts,
         project_path,

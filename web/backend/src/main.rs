@@ -269,6 +269,8 @@ struct SearchContentRequest {
     query: String,
     provider_id: Option<String>,
     limit: Option<u32>,
+    #[serde(default)]
+    offset: u32,
     since_ts: Option<i64>,
     project_path: Option<String>,
     sort_by: Option<String>,
@@ -1065,9 +1067,10 @@ async fn search_content(
 
     let since_ts = payload.since_ts;
     let hits = spawn_blocking(move || {
-        search_index::search_content(
+        search_index::search_content_page(
             &query,
             limit,
+            payload.offset as usize,
             provider_id.as_deref(),
             since_ts,
             project_path.as_deref(),

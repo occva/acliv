@@ -100,21 +100,26 @@ selection=$(jq -ce '.items[0] // error("Empty page") | {providerId,sourcePath,se
 
 ## Search and group messages
 
-Use a nonblank `query`, `sortBy` of `relevance` or `recent`, and a small `limit`. Optional `sinceTs` is inclusive Unix milliseconds, with fallback to session activity or creation when message time is absent. No search offset or end time exists. Narrow large results. `totalCount` counts matching messages. Each group below represents one session.
+Use a nonblank `query`, `sortBy` of `relevance` or `recent`, and a small `limit`. Optional `sinceTs` is inclusive Unix milliseconds, with fallback to session activity or creation when message time is absent. `totalCount` counts matching messages. Each group below represents one session on this page.
 
 ```bash
 query='GPUI'
 since=null
-request=$(jq -cn --arg query "$query" --arg providerId "$provider" --arg projectPath "$project" --argjson sinceTs "$since" \
-  '{query:$query,providerId:$providerId,projectPath:$projectPath,sinceTs:$sinceTs,sortBy:"relevance",limit:10}')
-results=$(acliv_http search/content "$request" | jq -ce '
+search_offset=0
+request=$(jq -cn --arg query "$query" --arg providerId "$provider" --arg projectPath "$project" --argjson sinceTs "$since" --argjson offset "$search_offset" \
+  '{query:$query,providerId:$providerId,projectPath:$projectPath,sinceTs:$sinceTs,sortBy:"relevance",limit:10,offset:$offset}')
+results=$(acliv_http search/content "$request" | jq -ce --argjson offset "$search_offset" '
+  if (.hits|length)>0 and .hits[0].rank!=($offset+1) then error("Search page changed or offset unsupported") else . end |
   {totalCount,groups:(.hits | group_by([.providerId,.sourcePath]) | sort_by(map(.rank)|min))}')
+search_offset=$(jq --argjson n "$search_offset" '$n + ([.groups[] | length] | add // 0)' <<<"$results")
 jq "$safe"'
   def preview: gsub("</?mark>";"") | if startswith("…") then "[withheld]" else screen end;
   {totalCount,groups:[.groups[] | {providerId:.[0].providerId,sessionId:.[0].sessionId,
     title:(.[0].sessionTitle|screen),hits:map({seq,messageRole,messageTimestamp,snippet:(.snippet|preview)})}]}' <<<"$results"
 selection=$(jq -ce '.groups[0] // error("No hits") | {providerId:.[0].providerId,sourcePath:.[0].sourcePath,sessionId:.[0].sessionId,anchors:map(.seq)}' <<<"$results")
 ```
+
+For more matches, repeat from `request=` without resetting `search_offset`. Stop on an empty page or when `search_offset` reaches `totalCount`. Older servers may ignore the offset. Stop on a rank mismatch and narrow the query. Deduplicate by provider, source path and sequence across pages, especially if the index changes.
 
 A snippet missing its beginning may have lost the label identifying a password or key. Keep these previews withheld. Use the hit sequence to screen the complete message before selecting an excerpt.
 

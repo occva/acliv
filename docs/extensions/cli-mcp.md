@@ -331,6 +331,7 @@ MCP Server 名称建议统一为 `acliv`。
 | `sinceTs` | integer | 否 | 不限制 |
 | `sortBy` | enum | 否 | `relevance` |
 | `limit` | integer | 否 | 10 |
+| `offset` | integer | 否 | 0 |
 
 调用示例：
 
@@ -339,7 +340,8 @@ MCP Server 名称建议统一为 `acliv`。
   "query": "GPUI",
   "providerId": "codex",
   "sortBy": "recent",
-  "limit": 5
+  "limit": 5,
+  "offset": 0
 }
 ```
 
@@ -350,6 +352,7 @@ MCP Server 名称建议统一为 `acliv`。
   "totalCount": 1,
   "hits": [
     {
+      "rank": 1,
       "providerId": "codex",
       "sessionId": "session-42",
       "sourcePath": "/example/sessions/42.jsonl",
@@ -359,14 +362,16 @@ MCP Server 名称建议统一为 `acliv`。
       "snippet": "迁移到 GPUI 后，搜索逻辑还可以复用吗？",
       "seq": 135
     }
-  ]
+  ],
+  "nextOffset": null
 }
 ```
 
-- `query` 去掉首尾空白后不能为空。`sortBy` 支持 `relevance` 和 `recent`。建议 MCP 将 `limit` 限制在 1–50。
+- `query` 去掉首尾空白后不能为空。`sortBy` 支持 `relevance` 和 `recent`。每页 `limit` 为 1–50，`offset` 从 0 开始。
 - `sinceTs` 使用 Unix 毫秒时间戳，包含起始时刻。消息缺少时间时，现有搜索会回退到会话最后活跃时间或创建时间。
 - `totalCount` 统计命中的消息。同一会话可以有多条命中。合并会话时保留各自的 `seq`，便于读取不同位置的上下文。
-- 现有全文搜索只有 `limit`，没有 `offset`。命中较多时，优先用项目、来源、起始时间或更具体的关键词缩小范围。
+- 保持关键词、筛选条件和排序不变，用上页的 `nextOffset` 作为下页的 `offset`。`nextOffset` 为 `null` 时结束。`rank` 从 1 开始，跨页连续。超出范围时返回空的 `hits` 和原有总数。
+- 翻页期间如果索引发生变化，结果位置可能改变。需要完整统计时请在同步完成后重新查询，按 `providerId`、`sourcePath` 和 `seq` 去重。
 
 ### 5.2 `list_sessions`
 

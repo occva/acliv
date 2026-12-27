@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 use super::error::SearchIndexError;
@@ -9,14 +7,6 @@ use super::types::{
     IndexedStartupSnapshot, MessagePage, MessageWindow, PagedIndexedSessionsResult,
     SearchContentResult, SearchFragmentHit,
 };
-
-#[derive(Debug, Clone)]
-struct InternalSearchHit {
-    message_id: i64,
-    score: f64,
-    sort_ts: i64,
-    hit: SearchFragmentHit,
-}
 
 const VISIBLE_SESSION_CONDITION: &str = r#"
 (
@@ -506,7 +496,8 @@ fn append_range(
     count: usize,
     items: &mut Vec<IndexedMessage>,
 ) -> Result<bool, SearchIndexError> {
-    let read_error = |e| SearchIndexError::internal(format!("Failed to read indexed messages: {e}"));
+    let read_error =
+        |e| SearchIndexError::internal(format!("Failed to read indexed messages: {e}"));
     let mut stmt = connection.prepare(sql).map_err(read_error)?;
     let mut rows = stmt.query(params).map_err(read_error)?;
     for _ in 0..count {
@@ -581,55 +572,140 @@ pub fn search_content(
     connection: &Connection,
     query: &str,
     limit: usize,
+    offset: usize,
     provider_id: Option<&str>,
     since_ts: Option<i64>,
     project_path: Option<&str>,
     sort_by: Option<&str>,
 ) -> Result<SearchContentResult, String> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(empty_search_result());
+    }
+
+    let (conditions, mut args) = build_structured_conditions(provider_id, since_ts, project_path);
+    let source_sql = |fts_join: &str, predicate: &str| {
+        format!(
+            "FROM messages msg {fts_join}
+             JOIN sessions sess ON sess.id = msg.session_id
+             JOIN projects proj ON proj.id = sess.project_id
+             JOIN sources src ON src.id = sess.source_id
+             WHERE {} AND {predicate}",
+            conditions.join(" AND ")
+        )
+    };
+    // Use the same filtered set for counting and paging. A global top-N cut
+    // before filtering can hide every match in a smaller project.
+    let count = |source: &str, args: &[rusqlite::types::Value]| {
+        connection
+            .query_row(
+                &format!("SELECT COUNT(*) {source}"),
+                params_from_iter(args),
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| format!("Failed to count search results: {e}"))
+    };
+    args.push(tokenizer::build_fts_query(query).into());
+    let mut source = source_sql(
+        "JOIN messages_fts ON messages_fts.rowid = msg.id",
+        "messages_fts MATCH ?",
+    );
+    let mut total_count = count(&source, &args)?;
+    let (score, order) = if tokenizer::should_run_substring_fallback(query, total_count) {
+        source = source_sql("", "instr(msg.content_text, ?) > 0");
+        args.pop();
+        args.push(query.to_owned().into());
+        total_count = count(&source, &args)?;
+        ("0", "sort_ts DESC, sort_seq DESC, message_id DESC")
+    } else if sort_by == Some("recent") {
+        (
+            "bm25(messages_fts)",
+            "sort_ts DESC, score ASC, message_id DESC",
+        )
+    } else {
+        (
+            "bm25(messages_fts)",
+            "score ASC, sort_ts DESC, message_id DESC",
+        )
+    };
+    let offset = i64::try_from(offset).unwrap_or(i64::MAX);
+    if offset >= total_count || limit == 0 {
         return Ok(SearchContentResult {
-            total_count: 0,
+            total_count,
             hits: Vec::new(),
         });
     }
 
-    let fts_result = search_content_fts(
-        connection,
-        trimmed,
-        limit,
-        provider_id,
-        since_ts,
-        project_path,
-        sort_by,
-    )?;
-
-    if !tokenizer::should_run_substring_fallback(trimmed, fts_result.total_count) {
-        return Ok(finalize_search_result(
-            fts_result.total_count,
-            fts_result.hits,
-        ));
-    }
-
-    let fallback_result = search_content_substring(
-        connection,
-        trimmed,
-        limit,
-        provider_id,
-        since_ts,
-        project_path,
-    )?;
-
-    Ok(finalize_search_result(
-        fallback_result.total_count,
-        merge_search_hits(fts_result.hits, fallback_result.hits, limit, sort_by),
-    ))
-}
-
-fn compute_candidate_limit(limit: usize, has_structured_filters: bool) -> usize {
-    let floor = if has_structured_filters { 200 } else { 100 };
-    let multiplier = if has_structured_filters { 24 } else { 12 };
-    limit.saturating_mul(multiplier).max(floor)
+    // Only carry ids and sort keys through the sort. Read large message bodies
+    // and compute snippets for the requested page, including on deep offsets.
+    let snippet_source_sql = build_snippet_source_sql();
+    let sql = format!(
+        r#"
+        WITH page AS MATERIALIZED (
+          SELECT msg.id AS message_id, {score} AS score, msg.seq AS sort_seq,
+                 COALESCE(msg.ts, sess.last_active_at, sess.created_at, 0) AS sort_ts
+          {source}
+          ORDER BY {order}
+          LIMIT ? OFFSET ?
+        ),
+        snippet_config AS (
+          SELECT ? AS snippet_probe, ? AS snippet_probe_folded, ? AS snippet_probe_is_ascii
+        ),
+        ranked_messages AS (
+          SELECT page.*, src.name AS provider_id, sess.provider_session_id AS session_id,
+                 sess.source_path, COALESCE(NULLIF(sess.title, ''), NULLIF(proj.display_name, ''), proj.display_path) AS session_title,
+                 proj.display_path AS project, sess.last_active_at, msg.content_text,
+                 msg.role, msg.ts, msg.seq, length(msg.content_text) AS content_len,
+                 snippet_probe,
+                 instr(
+                   CASE WHEN snippet_probe_is_ascii = 1 THEN lower(msg.content_text) ELSE msg.content_text END,
+                   CASE WHEN snippet_probe_is_ascii = 1 THEN snippet_probe_folded ELSE snippet_probe END
+                 ) AS snippet_pos
+          FROM page
+          JOIN messages msg ON msg.id = page.message_id
+          JOIN sessions sess ON sess.id = msg.session_id
+          JOIN projects proj ON proj.id = sess.project_id
+          JOIN sources src ON src.id = sess.source_id
+          CROSS JOIN snippet_config
+        )
+        SELECT provider_id, session_id, source_path, session_title, project, last_active_at,
+               {snippet_source_sql} AS snippet_source, role, ts, seq
+        FROM ranked_messages
+        ORDER BY {order}
+        "#
+    );
+    let (probe, folded, ascii) = build_snippet_probe_params(query);
+    args.push(i64::try_from(limit).unwrap_or(i64::MAX).into());
+    args.push(offset.into());
+    args.push(probe.into());
+    args.push(folded.into());
+    args.push(ascii.into());
+    let mut stmt = connection
+        .prepare(&sql)
+        .map_err(|e| format!("Failed to prepare search: {e}"))?;
+    let mut rank = offset;
+    let rows = stmt
+        .query_map(params_from_iter(args), |row| {
+            rank += 1;
+            Ok(SearchFragmentHit {
+                rank,
+                provider_id: row.get(0)?,
+                session_id: row.get(1)?,
+                source_path: row.get(2)?,
+                session_title: row.get(3)?,
+                project: row.get(4)?,
+                last_active_at: row.get(5)?,
+                snippet: tokenizer::build_highlight_snippet(&row.get::<_, String>(6)?, query),
+                message_role: row.get(7)?,
+                message_timestamp: row.get(8)?,
+                seq: row.get(9)?,
+            })
+        })
+        .map_err(|e| format!("Failed to execute search: {e}"))?;
+    let hits = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Failed to read search results: {e}"))?;
+    Ok(SearchContentResult { total_count, hits })
 }
 
 fn build_snippet_probe_params(query: &str) -> (String, String, i64) {
@@ -681,333 +757,6 @@ fn build_snippet_source_sql() -> String {
     )
 }
 
-fn search_content_fts(
-    connection: &Connection,
-    query: &str,
-    limit: usize,
-    provider_id: Option<&str>,
-    since_ts: Option<i64>,
-    project_path: Option<&str>,
-    sort_by: Option<&str>,
-) -> Result<SearchContentResultInternal, String> {
-    let fts_query = tokenizer::build_fts_query(query);
-    let (snippet_probe, snippet_probe_folded, snippet_probe_is_ascii) =
-        build_snippet_probe_params(query);
-    let snippet_source_sql = build_snippet_source_sql();
-    let has_structured_filters = provider_id
-        .filter(|value| !value.trim().is_empty())
-        .is_some()
-        || since_ts.is_some()
-        || project_path
-            .filter(|value| !value.trim().is_empty())
-            .is_some();
-    let candidate_limit = compute_candidate_limit(limit, has_structured_filters);
-    let (structured_conditions, structured_params) =
-        build_structured_conditions(provider_id, since_ts, project_path);
-
-    let mut count_conditions = vec!["messages_fts MATCH ?".to_string()];
-    count_conditions.extend(structured_conditions.iter().cloned());
-
-    let mut count_params: Vec<rusqlite::types::Value> = vec![fts_query.clone().into()];
-    count_params.extend(structured_params.iter().cloned());
-
-    let count_sql = format!(
-        r#"
-        SELECT COUNT(*)
-        FROM messages_fts
-        JOIN messages msg ON msg.id = messages_fts.rowid
-        JOIN sessions sess ON sess.id = msg.session_id
-        JOIN projects proj ON proj.id = sess.project_id
-        JOIN sources src ON src.id = sess.source_id
-        WHERE {}
-        "#,
-        count_conditions.join(" AND ")
-    );
-    let total_count = connection
-        .query_row(&count_sql, params_from_iter(count_params.iter()), |row| {
-            row.get::<_, i64>(0)
-        })
-        .map_err(|e| format!("Failed to count content search results: {e}"))?;
-
-    let ranked_order_by = if matches!(sort_by, Some("recent")) {
-        "sort_ts DESC, matched.score ASC"
-    } else {
-        "matched.score ASC, sort_ts DESC"
-    };
-    let final_order_by = if matches!(sort_by, Some("recent")) {
-        "sort_ts DESC, score ASC"
-    } else {
-        "score ASC, sort_ts DESC"
-    };
-    let structured_clause = structured_conditions.join(" AND ");
-
-    let sql = format!(
-        r#"
-        WITH matched_messages AS (
-          SELECT
-            rowid AS message_id,
-            bm25(messages_fts) AS score
-          FROM messages_fts
-          WHERE messages_fts MATCH ?
-          ORDER BY score ASC
-          LIMIT ?
-        ),
-        snippet_config AS (
-          SELECT
-            ? AS snippet_probe,
-            ? AS snippet_probe_folded,
-            ? AS snippet_probe_is_ascii
-        ),
-        ranked_messages AS (
-          SELECT
-            matched.message_id,
-            matched.score,
-            COALESCE(msg.ts, sess.last_active_at, sess.created_at, 0) AS sort_ts,
-            src.name AS provider_id,
-            sess.provider_session_id AS session_id,
-            sess.source_path,
-            COALESCE(
-              NULLIF(sess.title, ''),
-              NULLIF(proj.display_name, ''),
-              proj.display_path
-            ) AS session_title,
-            proj.display_path AS project,
-            sess.last_active_at,
-            msg.content_text,
-            msg.role,
-            msg.ts,
-            msg.seq,
-            length(msg.content_text) AS content_len,
-            snippet_config.snippet_probe AS snippet_probe,
-            instr(
-              CASE
-                WHEN snippet_config.snippet_probe_is_ascii = 1 THEN lower(msg.content_text)
-                ELSE msg.content_text
-              END,
-              CASE
-                WHEN snippet_config.snippet_probe_is_ascii = 1 THEN snippet_config.snippet_probe_folded
-                ELSE snippet_config.snippet_probe
-              END
-            ) AS snippet_pos
-          FROM matched_messages matched
-          JOIN messages_fts ON messages_fts.rowid = matched.message_id
-          JOIN messages msg ON msg.id = matched.message_id
-          JOIN sessions sess ON sess.id = msg.session_id
-          JOIN projects proj ON proj.id = sess.project_id
-          JOIN sources src ON src.id = sess.source_id
-          CROSS JOIN snippet_config
-          WHERE messages_fts MATCH ?
-            AND {structured_clause}
-          ORDER BY {ranked_order_by}
-          LIMIT ?
-        )
-        SELECT
-          message_id,
-          score,
-          sort_ts,
-          provider_id,
-          session_id,
-          source_path,
-          session_title,
-          project,
-          last_active_at,
-          {snippet_source_sql} AS snippet_source,
-          role,
-          ts,
-          seq
-        FROM ranked_messages
-        ORDER BY {final_order_by}
-        "#
-    );
-
-    let mut params: Vec<rusqlite::types::Value> = vec![
-        fts_query.clone().into(),
-        i64::try_from(candidate_limit).unwrap_or(i64::MAX).into(),
-        snippet_probe.into(),
-        snippet_probe_folded.into(),
-        snippet_probe_is_ascii.into(),
-        fts_query.into(),
-    ];
-    params.extend(structured_params.iter().cloned());
-    params.push(i64::try_from(limit).unwrap_or(i64::MAX).into());
-
-    let mut stmt = connection
-        .prepare(&sql)
-        .map_err(|e| format!("Failed to prepare content search query: {e}"))?;
-    let rows = stmt
-        .query_map(params_from_iter(params.iter()), |row| {
-            let snippet_source: String = row.get(9)?;
-            Ok(InternalSearchHit {
-                message_id: row.get(0)?,
-                score: row.get(1)?,
-                sort_ts: row.get(2)?,
-                hit: SearchFragmentHit {
-                    rank: 0,
-                    provider_id: row.get(3)?,
-                    session_id: row.get(4)?,
-                    source_path: row.get(5)?,
-                    session_title: row.get(6)?,
-                    project: row.get(7)?,
-                    last_active_at: row.get(8)?,
-                    snippet: tokenizer::build_highlight_snippet(&snippet_source, query),
-                    message_role: row.get(10)?,
-                    message_timestamp: row.get(11)?,
-                    seq: row.get(12)?,
-                },
-            })
-        })
-        .map_err(|e| format!("Failed to execute content search query: {e}"))?;
-
-    let hits = rows
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Failed to read content search results: {e}"))?;
-
-    Ok(SearchContentResultInternal { total_count, hits })
-}
-
-fn search_content_substring(
-    connection: &Connection,
-    query: &str,
-    limit: usize,
-    provider_id: Option<&str>,
-    since_ts: Option<i64>,
-    project_path: Option<&str>,
-) -> Result<SearchContentResultInternal, String> {
-    let (snippet_probe, snippet_probe_folded, snippet_probe_is_ascii) =
-        build_snippet_probe_params(query);
-    let snippet_source_sql = build_snippet_source_sql();
-    let (mut conditions, mut params): (Vec<String>, Vec<rusqlite::types::Value>) =
-        build_structured_conditions(provider_id, since_ts, project_path);
-    conditions.push("instr(msg.content_text, ?) > 0".to_string());
-    params.push(query.to_string().into());
-
-    let count_sql = format!(
-        r#"
-        SELECT COUNT(*)
-        FROM messages msg
-        JOIN sessions sess ON sess.id = msg.session_id
-        JOIN projects proj ON proj.id = sess.project_id
-        JOIN sources src ON src.id = sess.source_id
-        WHERE {}
-        "#,
-        conditions.join(" AND ")
-    );
-    let total_count = connection
-        .query_row(&count_sql, params_from_iter(params.iter()), |row| {
-            row.get::<_, i64>(0)
-        })
-        .map_err(|e| format!("Failed to count substring search results: {e}"))?;
-
-    let sql = format!(
-        r#"
-        WITH snippet_config AS (
-          SELECT
-            ? AS snippet_probe,
-            ? AS snippet_probe_folded,
-            ? AS snippet_probe_is_ascii
-        ),
-        ranked_messages AS (
-          SELECT
-            msg.id AS message_id,
-            1000000.0 AS score,
-            COALESCE(msg.ts, sess.last_active_at, sess.created_at, 0) AS sort_ts,
-            src.name AS provider_id,
-            sess.provider_session_id AS session_id,
-            sess.source_path,
-            COALESCE(
-              NULLIF(sess.title, ''),
-              NULLIF(proj.display_name, ''),
-              proj.display_path
-            ) AS session_title,
-            proj.display_path AS project,
-            sess.last_active_at,
-            msg.content_text,
-            msg.role,
-            msg.ts,
-            msg.seq,
-            length(msg.content_text) AS content_len,
-            snippet_config.snippet_probe AS snippet_probe,
-            instr(
-              CASE
-                WHEN snippet_config.snippet_probe_is_ascii = 1 THEN lower(msg.content_text)
-                ELSE msg.content_text
-              END,
-              CASE
-                WHEN snippet_config.snippet_probe_is_ascii = 1 THEN snippet_config.snippet_probe_folded
-                ELSE snippet_config.snippet_probe
-              END
-            ) AS snippet_pos
-          FROM messages msg
-          JOIN sessions sess ON sess.id = msg.session_id
-          JOIN projects proj ON proj.id = sess.project_id
-          JOIN sources src ON src.id = sess.source_id
-          CROSS JOIN snippet_config
-          WHERE {}
-          ORDER BY sort_ts DESC, msg.seq DESC
-          LIMIT ?
-        )
-        SELECT
-          message_id,
-          score,
-          sort_ts,
-          provider_id,
-          session_id,
-          source_path,
-          session_title,
-          project,
-          last_active_at,
-          {snippet_source_sql} AS snippet_source,
-          role,
-          ts,
-          seq
-        FROM ranked_messages
-        ORDER BY sort_ts DESC, seq DESC
-        "#,
-        conditions.join(" AND ")
-    );
-
-    let mut list_params: Vec<rusqlite::types::Value> = vec![
-        snippet_probe.into(),
-        snippet_probe_folded.into(),
-        snippet_probe_is_ascii.into(),
-    ];
-    list_params.extend(params);
-    list_params.push(i64::try_from(limit).unwrap_or(i64::MAX).into());
-
-    let mut stmt = connection
-        .prepare(&sql)
-        .map_err(|e| format!("Failed to prepare substring search query: {e}"))?;
-    let rows = stmt
-        .query_map(params_from_iter(list_params.iter()), |row| {
-            let snippet_source: String = row.get(9)?;
-            Ok(InternalSearchHit {
-                message_id: row.get(0)?,
-                score: row.get(1)?,
-                sort_ts: row.get(2)?,
-                hit: SearchFragmentHit {
-                    rank: 0,
-                    provider_id: row.get(3)?,
-                    session_id: row.get(4)?,
-                    source_path: row.get(5)?,
-                    session_title: row.get(6)?,
-                    project: row.get(7)?,
-                    last_active_at: row.get(8)?,
-                    snippet: tokenizer::build_highlight_snippet(&snippet_source, query),
-                    message_role: row.get(10)?,
-                    message_timestamp: row.get(11)?,
-                    seq: row.get(12)?,
-                },
-            })
-        })
-        .map_err(|e| format!("Failed to execute substring search query: {e}"))?;
-
-    let hits = rows
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Failed to read substring search results: {e}"))?;
-
-    Ok(SearchContentResultInternal { total_count, hits })
-}
-
 fn build_structured_conditions(
     provider_id: Option<&str>,
     since_ts: Option<i64>,
@@ -1033,70 +782,6 @@ fn build_structured_conditions(
     }
 
     (conditions, params)
-}
-
-fn merge_search_hits(
-    fts_hits: Vec<InternalSearchHit>,
-    fallback_hits: Vec<InternalSearchHit>,
-    limit: usize,
-    sort_by: Option<&str>,
-) -> Vec<InternalSearchHit> {
-    let mut seen = HashSet::new();
-    let mut merged = Vec::new();
-
-    if matches!(sort_by, Some("recent")) {
-        for hit in fts_hits.into_iter().chain(fallback_hits) {
-            if seen.insert(hit.message_id) {
-                merged.push(hit);
-            }
-        }
-        merged.sort_by(|left, right| {
-            right
-                .sort_ts
-                .cmp(&left.sort_ts)
-                .then_with(|| left.score.total_cmp(&right.score))
-        });
-    } else {
-        for hit in fts_hits {
-            if seen.insert(hit.message_id) {
-                merged.push(hit);
-            }
-        }
-        let mut fallback_only = Vec::new();
-        for hit in fallback_hits {
-            if seen.insert(hit.message_id) {
-                fallback_only.push(hit);
-            }
-        }
-        fallback_only.sort_by(|left, right| {
-            right
-                .sort_ts
-                .cmp(&left.sort_ts)
-                .then_with(|| left.score.total_cmp(&right.score))
-        });
-        merged.extend(fallback_only);
-    }
-
-    merged.truncate(limit);
-    merged
-}
-
-fn finalize_search_result(total_count: i64, hits: Vec<InternalSearchHit>) -> SearchContentResult {
-    let hits = hits
-        .into_iter()
-        .enumerate()
-        .map(|(index, mut hit)| {
-            hit.hit.rank = i64::try_from(index + 1).unwrap_or(i64::MAX);
-            hit.hit
-        })
-        .collect::<Vec<_>>();
-    SearchContentResult { total_count, hits }
-}
-
-#[derive(Debug, Clone)]
-struct SearchContentResultInternal {
-    total_count: i64,
-    hits: Vec<InternalSearchHit>,
 }
 
 #[cfg(test)]
@@ -1196,6 +881,72 @@ mod tests {
         ] {
             assert!(get_message_window(&db, "codex", "/a", window).is_err());
         }
+    }
+
+    #[test]
+    fn search_pages_filter_before_ranking_and_keep_ties_stable() {
+        let db = Connection::open_in_memory().unwrap();
+        schema::run_migrations(&db).unwrap();
+        db.execute_batch(
+            r#"
+            INSERT INTO sources(id, name, base_path) VALUES (1, 'codex', '/a');
+            INSERT INTO projects(id, source_id, slug, display_path, display_name)
+              VALUES (1, 1, 'big', '/big', 'big'), (2, 1, 'small', '/small', 'small');
+            INSERT INTO sessions(id, project_id, source_id, provider_session_id, source_path)
+              VALUES (1, 1, 1, 'a', '/a'), (2, 2, 1, 'b', '/b');
+            WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<1300)
+            INSERT INTO messages(session_id, source_id, role, seq, ts, content_text, search_text)
+              SELECT 1, 1, 'user', n, 10, 'MCP', 'MCP' FROM numbers;
+            WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<44)
+            INSERT INTO messages(session_id, source_id, role, seq, ts, content_text, search_text, is_sidechain)
+              SELECT 2, 1, 'user', n, CASE WHEN n=43 THEN 1 ELSE 20 END,
+                     'Check MCP 模糊匹配', 'Check MCP other words', n=44 FROM numbers;
+            PRAGMA query_only = ON;
+            "#,
+        ).unwrap();
+        for (term, sort) in [("MCP", "relevance"), ("MCP", "recent"), ("模糊", "recent")] {
+            let page = |limit, offset| {
+                search_content(
+                    &db,
+                    term,
+                    limit,
+                    offset,
+                    Some("codex"),
+                    Some(20),
+                    Some("/small"),
+                    Some(sort),
+                )
+                .unwrap()
+            };
+            let all = page(50, 0);
+            assert_eq!(all.total_count, 42);
+            assert_eq!(all.hits.len(), 42);
+            let mut seen = std::collections::HashSet::new();
+            for offset in (0..50).step_by(10) {
+                let result = page(10, offset);
+                assert_eq!(result.total_count, 42);
+                assert_eq!(result.hits.len(), (42 - offset).min(10));
+                for (i, hit) in result.hits.iter().enumerate() {
+                    assert_eq!(hit.rank, (offset + i + 1) as i64);
+                    assert_eq!(hit.seq, all.hits[offset + i].seq);
+                    assert_eq!(hit.source_path, "/b");
+                    assert!(hit.snippet.contains(term));
+                    assert!(seen.insert(hit.seq));
+                }
+            }
+            assert_eq!(seen.len(), 42);
+            for offset in [42, 100] {
+                let end = page(10, offset);
+                assert_eq!(end.total_count, 42);
+                assert!(end.hits.is_empty());
+            }
+        }
+        let project = search_content(&db, "MCP", 10, 0, None, None, Some("/small"), None).unwrap();
+        assert_eq!(project.total_count, 43);
+        assert_eq!(project.hits.len(), 10);
+        assert!(project.hits.iter().all(|hit| hit.project == "/small"));
+        let recent = search_content(&db, "MCP", 1, 0, None, None, None, Some("recent")).unwrap();
+        assert_eq!(recent.hits[0].project, "/small");
     }
 
     #[test]

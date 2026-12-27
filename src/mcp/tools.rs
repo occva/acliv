@@ -42,7 +42,7 @@ async fn query(
 
 #[tool_router]
 impl Acliv {
-    /// Search historical messages across providers. Group hits by providerId and sourcePath, then use seq as aroundSeq in get_messages. totalCount counts messages.
+    /// Search historical messages. Repeat with the same filters and sortBy, passing nextOffset as offset until null. totalCount counts messages. Group hits by providerId and sourcePath, then use seq as aroundSeq in get_messages.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn search(&self, Parameters(p): Parameters<Search>) -> Result<CallToolResult, String> {
         if p.query.trim().is_empty() {
@@ -54,9 +54,10 @@ impl Acliv {
                 Sort::Recent => "recent",
                 Sort::Relevance => "relevance",
             };
-            let mut result = index::search_content(
+            let mut result = index::search_content_page(
                 &p.query,
                 limit,
+                p.offset as usize,
                 p.provider_id.as_deref(),
                 p.since_ts,
                 p.project_path.as_deref(),
@@ -66,7 +67,16 @@ impl Acliv {
                 redact_snippet(&mut hit.snippet);
                 redact(&mut hit.session_title);
             }
-            serde_json::to_value(result).map_err(|e| e.to_string())
+            let next_offset = result
+                .hits
+                .last()
+                .map(|hit| hit.rank)
+                .filter(|&rank| rank < result.total_count);
+            Ok(json!({
+                "totalCount": result.total_count,
+                "hits": result.hits,
+                "nextOffset": next_offset,
+            }))
         })
         .await
     }

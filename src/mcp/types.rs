@@ -14,9 +14,12 @@ pub(super) struct Search {
     pub since_ts: Option<i64>,
     #[serde(default)]
     pub sort_by: Sort,
-    /// Maximum number of matching messages (default 10).
+    /// Maximum number of matching messages per page (default 10).
     #[schemars(range(min = 1, max = 50))]
     pub limit: Option<u32>,
+    /// Number of matching messages to skip. Use nextOffset from the previous page.
+    #[serde(default)]
+    pub offset: u32,
 }
 
 #[derive(Default, Deserialize, serde::Serialize, JsonSchema)]
