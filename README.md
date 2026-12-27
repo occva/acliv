@@ -29,7 +29,9 @@ acliv 是一个 AI CLI 会话历史查看器，帮助你在一个界面中浏览
 
 **Web / Docker** 将 [acliv Skill 目录](assets/skills/acliv/) 整体复制到 Agent 的 Skill 目录。为 Agent 配置 `ACLIV_BASE_URL` 和服务启动时 `.env` 中的 `ACLIV_WEB_PASSWORD`，无需另外获取 Token。远程连接使用 HTTPS 或映射到本机回环地址的可信隧道。服务端须启用认证并支持 `readOnly` 登录。Skill 使用的会话只允许查询，密码本身仍可登录管理界面，只交给可信的 Agent。
 
-两端可搜索、列出项目和会话、读取消息、查询统计。桌面 MCP 通过 stdio 运行，关闭窗口后仍能查询已建索引。打开桌面应用可同步新消息。请留意客户端可能把历史内容发送给云端模型。详见 [接入与配置](docs/extensions/cli-mcp.md)。
+两端可搜索、列出项目和会话、读取消息、查询统计。桌面 MCP 通过 stdio 运行，关闭窗口后仍能查询已建索引。打开桌面应用可同步新消息。详见 [接入与配置](docs/extensions/cli-mcp.md)。
+
+AI 客户端可能把历史内容发送给云端模型。只读权限允许读取对话正文，自动遮盖也可能遗漏密钥，尤其是桌面搜索片段截掉了字段名时。仅连接你信任其读取完整历史的客户端。
 
 ## 本地开发
 

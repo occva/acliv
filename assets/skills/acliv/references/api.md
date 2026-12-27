@@ -109,9 +109,14 @@ request=$(jq -cn --arg query "$query" --arg providerId "$provider" --arg project
   '{query:$query,providerId:$providerId,projectPath:$projectPath,sinceTs:$sinceTs,sortBy:"relevance",limit:10}')
 results=$(acliv_http search/content "$request" | jq -ce '
   {totalCount,groups:(.hits | group_by([.providerId,.sourcePath]) | sort_by(map(.rank)|min))}')
-jq "$safe"'{totalCount,groups:[.groups[] | {providerId:.[0].providerId,sessionId:.[0].sessionId,title:(.[0].sessionTitle|screen),hits:map({seq,messageRole,messageTimestamp,snippet:(.snippet|gsub("</?mark>";"")|screen)})}]}' <<<"$results"
+jq "$safe"'
+  def preview: gsub("</?mark>";"") | if startswith("…") then "[withheld]" else screen end;
+  {totalCount,groups:[.groups[] | {providerId:.[0].providerId,sessionId:.[0].sessionId,
+    title:(.[0].sessionTitle|screen),hits:map({seq,messageRole,messageTimestamp,snippet:(.snippet|preview)})}]}' <<<"$results"
 selection=$(jq -ce '.groups[0] // error("No hits") | {providerId:.[0].providerId,sourcePath:.[0].sourcePath,sessionId:.[0].sessionId,anchors:map(.seq)}' <<<"$results")
 ```
+
+A snippet missing its beginning may have lost the label identifying a password or key. Keep these previews withheld. Use the hit sequence to screen the complete message before selecting an excerpt.
 
 Choose the relevant group instead of `0` when needed. Optionally hydrate metadata for all matching paths from that provider. Match by provider and path, since response order may differ.
 
