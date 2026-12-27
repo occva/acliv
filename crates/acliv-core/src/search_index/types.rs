@@ -164,6 +164,23 @@ pub struct IndexedMessage {
     pub seq: i64,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum MessageWindow {
+    Around {
+        seq: i64,
+        before: usize,
+        after: usize,
+    },
+    Tail(usize),
+}
+
+#[derive(Debug, Clone)]
+pub struct MessagePage {
+    pub items: Vec<IndexedMessage>,
+    pub has_earlier: bool,
+    pub has_later: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchFragmentHit {

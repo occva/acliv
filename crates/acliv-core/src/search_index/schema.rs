@@ -398,6 +398,37 @@ pub(crate) fn is_startup_schema_readable(connection: &Connection) -> Result<bool
     Ok(true)
 }
 
+pub(super) fn check_readonly_schema(connection: &Connection) -> Result<bool, String> {
+    let version = get_user_version(connection)?;
+    if version == 0
+        && !connection
+            .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master)", [], |row| {
+                row.get::<_, bool>(0)
+            })
+            .map_err(|e| format!("Failed to inspect search DB schema: {e}"))?
+    {
+        return Ok(false);
+    }
+    if version != SEARCH_SCHEMA_VERSION || !is_startup_schema_readable(connection)? {
+        return Err(format!("Incompatible search index schema (version {version})"));
+    }
+
+    // Preparing a table-valued FTS query checks the virtual table and the additional
+    // message and statistics columns without executing a search or scanning any rows.
+    connection
+        .prepare(
+            r#"
+            SELECT m.id, m.session_id, m.msg_uuid, m.parent_uuid, m.role, m.kind,
+                   m.name, m.call_id, m.content_text, m.search_text, m.ts, m.is_sidechain,
+                   m.tool_names, m.model, m.is_error, m.truncated, m.seq,
+                   f.rowid, f.search_text, s.indexed_at, l.status, l.synced_at
+            FROM messages m, messages_fts(?) f, sessions s, sync_log l
+            "#,
+        )
+        .map_err(|e| format!("Incompatible search index schema: {e}"))?;
+    Ok(true)
+}
+
 fn recreate_search_fts(connection: &Connection) -> Result<(), String> {
     connection
         .execute_batch(

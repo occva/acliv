@@ -127,6 +127,7 @@ pub(crate) enum SettingsTab {
     Cleanup,
     Sessions,
     Providers,
+    Mcp,
     About,
 }
 
@@ -291,6 +292,8 @@ pub(crate) struct PrototypeApp {
     pub(crate) view: Screen,
     pub(crate) modal: Modal,
     pub(crate) settings_tab: SettingsTab,
+    pub(crate) mcp_auth: crate::mcp::auth::Auth,
+    pub(crate) confirm_mcp_reset: bool,
     pub(crate) confirm_action: Option<ConfirmAction>,
     pub(crate) mermaid_zoom: Option<MermaidZoom>,
     pub(crate) update_state: UpdateUiState,
@@ -481,6 +484,8 @@ impl PrototypeApp {
             view: Screen::List,
             modal: Modal::None,
             settings_tab: SettingsTab::General,
+            mcp_auth: crate::mcp::auth::Auth::default(),
+            confirm_mcp_reset: false,
             confirm_action: None,
             mermaid_zoom: None,
             update_state: UpdateUiState::Idle,
@@ -2400,6 +2405,7 @@ impl PrototypeApp {
 
     pub(crate) fn set_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.settings_tab = tab;
+        self.confirm_mcp_reset = false;
         self.provider_path_menu_open = None;
         self.library_provider_menu_open = false;
         self.library_project_menu_open = false;
@@ -2407,6 +2413,13 @@ impl PrototypeApp {
         self.cleanup_picker = None;
         match tab {
             SettingsTab::Overview => self.load_overview(cx),
+            SettingsTab::Mcp => match crate::mcp::auth::Auth::load() {
+                Ok(auth) => self.mcp_auth = auth,
+                Err(error) => {
+                    self.mcp_auth = crate::mcp::auth::Auth::default();
+                    self.show_toast(format!("MCP: {error}"), true, cx);
+                }
+            },
             SettingsTab::Sessions => {
                 self.library_offset = 0;
                 self.load_library(cx);

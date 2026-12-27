@@ -6,7 +6,8 @@ use super::error::SearchIndexError;
 use super::tokenizer;
 use super::types::{
     IndexedMessage, IndexedProjectOption, IndexedSession, IndexedSourceSnapshot,
-    IndexedStartupSnapshot, PagedIndexedSessionsResult, SearchContentResult, SearchFragmentHit,
+    IndexedStartupSnapshot, MessagePage, MessageWindow, PagedIndexedSessionsResult,
+    SearchContentResult, SearchFragmentHit,
 };
 
 #[derive(Debug, Clone)]
@@ -424,12 +425,12 @@ pub fn list_sessions_by_source_paths(
         .map_err(|e| format!("Failed to read indexed source-path sessions: {e}"))
 }
 
-pub fn get_session_messages(
+fn lookup_session_id(
     connection: &Connection,
     provider_id: &str,
     source_path: &str,
-) -> Result<Vec<IndexedMessage>, SearchIndexError> {
-    let session_id = connection
+) -> Result<i64, SearchIndexError> {
+    connection
         .query_row(
             r#"
             SELECT sess.id
@@ -446,61 +447,134 @@ pub fn get_session_messages(
             SearchIndexError::not_found(format!(
                 "Indexed session not found for {provider_id}:{source_path}"
             ))
-        })?;
+        })
+}
 
-    let mut stmt = connection
-        .prepare(
-            r#"
-            SELECT
-              msg_uuid,
-              parent_uuid,
-              role,
-              kind,
-              name,
-              call_id,
-              content_text,
-              ts,
-              is_sidechain,
-              tool_names,
-              model,
-              is_error,
-              truncated,
-              seq
-            FROM messages
-            WHERE session_id = ?
-              AND COALESCE(is_sidechain, 0) = 0
-            ORDER BY seq
-            "#,
+macro_rules! visible_messages {
+    ($range:literal) => {
+        concat!(
+            "SELECT msg_uuid, parent_uuid, role, kind, name, call_id, content_text, ts,
+                    is_sidechain, tool_names, model, is_error, truncated, seq
+             FROM messages WHERE session_id = ? AND COALESCE(is_sidechain, 0) = 0 ",
+            $range
         )
+    };
+}
+
+fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexedMessage> {
+    Ok(IndexedMessage {
+        msg_uuid: row.get(0)?,
+        parent_uuid: row.get(1)?,
+        role: row.get(2)?,
+        kind: row.get(3)?,
+        name: row.get(4)?,
+        call_id: row.get(5)?,
+        content: row.get(6)?,
+        ts: row.get(7)?,
+        is_sidechain: row.get(8)?,
+        tool_names: serde_json::from_str(&row.get::<_, String>(9)?).unwrap_or_default(),
+        model: row.get(10)?,
+        is_error: row.get(11)?,
+        truncated: row.get(12)?,
+        seq: row.get(13)?,
+    })
+}
+
+pub fn get_session_messages(
+    connection: &Connection,
+    provider_id: &str,
+    source_path: &str,
+) -> Result<Vec<IndexedMessage>, SearchIndexError> {
+    let session_id = lookup_session_id(connection, provider_id, source_path)?;
+    let mut stmt = connection
+        .prepare(visible_messages!("ORDER BY seq"))
         .map_err(|e| {
             SearchIndexError::internal(format!("Failed to prepare indexed message query: {e}"))
         })?;
-    let rows = stmt
-        .query_map([session_id], |row| {
-            Ok(IndexedMessage {
-                msg_uuid: row.get(0)?,
-                parent_uuid: row.get(1)?,
-                role: row.get(2)?,
-                kind: row.get(3)?,
-                name: row.get(4)?,
-                call_id: row.get(5)?,
-                content: row.get(6)?,
-                ts: row.get(7)?,
-                is_sidechain: row.get::<_, bool>(8)?,
-                tool_names: serde_json::from_str::<Vec<String>>(row.get::<_, String>(9)?.as_str())
-                    .unwrap_or_default(),
-                model: row.get(10)?,
-                is_error: row.get::<_, bool>(11)?,
-                truncated: row.get::<_, bool>(12)?,
-                seq: row.get(13)?,
-            })
-        })
-        .map_err(|e| {
-            SearchIndexError::internal(format!("Failed to execute indexed message query: {e}"))
-        })?;
-
+    let rows = stmt.query_map([session_id], read_message).map_err(|e| {
+        SearchIndexError::internal(format!("Failed to execute indexed message query: {e}"))
+    })?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| SearchIndexError::internal(format!("Failed to read indexed messages: {e}")))
+}
+
+// Each range selects one extra row to detect continuation without decoding its content.
+fn append_range(
+    connection: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    count: usize,
+    items: &mut Vec<IndexedMessage>,
+) -> Result<bool, SearchIndexError> {
+    let read_error = |e| SearchIndexError::internal(format!("Failed to read indexed messages: {e}"));
+    let mut stmt = connection.prepare(sql).map_err(read_error)?;
+    let mut rows = stmt.query(params).map_err(read_error)?;
+    for _ in 0..count {
+        let Some(row) = rows.next().map_err(read_error)? else {
+            return Ok(false);
+        };
+        items.push(read_message(row).map_err(read_error)?);
+    }
+    Ok(rows.next().map_err(read_error)?.is_some())
+}
+
+pub(super) fn get_message_window(
+    connection: &Connection,
+    provider_id: &str,
+    source_path: &str,
+    window: MessageWindow,
+) -> Result<MessagePage, SearchIndexError> {
+    let capacity = match window {
+        MessageWindow::Tail(count @ 1..=50) => count,
+        MessageWindow::Tail(_) => return Err("tail must be between 1 and 50".into()),
+        MessageWindow::Around { before, after, .. } if before <= 20 && after <= 20 => {
+            before + 1 + after
+        }
+        MessageWindow::Around { .. } => return Err("before and after must be at most 20".into()),
+    };
+    let session_id = lookup_session_id(connection, provider_id, source_path)?;
+    let mut items = Vec::with_capacity(capacity);
+    let (has_earlier, has_later) = match window {
+        MessageWindow::Tail(count) => {
+            let earlier = append_range(
+                connection,
+                visible_messages!("ORDER BY seq DESC LIMIT ?"),
+                params![session_id, count + 1],
+                count,
+                &mut items,
+            )?;
+            items.reverse();
+            (earlier, false)
+        }
+        MessageWindow::Around { seq, before, after } => {
+            let earlier = append_range(
+                connection,
+                visible_messages!("AND seq <= ? ORDER BY seq DESC LIMIT ?"),
+                params![session_id, seq, before + 2],
+                before + 1,
+                &mut items,
+            )?;
+            if items.first().map(|message| message.seq) != Some(seq) {
+                return Err(SearchIndexError::not_found(format!(
+                    "Indexed message not found at seq {seq}"
+                )));
+            }
+            items.reverse();
+            let later = append_range(
+                connection,
+                visible_messages!("AND seq > ? ORDER BY seq LIMIT ?"),
+                params![session_id, seq, after + 1],
+                after,
+                &mut items,
+            )?;
+            (earlier, later)
+        }
+    };
+    Ok(MessagePage {
+        items,
+        has_earlier,
+        has_later,
+    })
 }
 
 pub fn search_content(
@@ -1029,6 +1103,100 @@ struct SearchContentResultInternal {
 mod tests {
     use super::*;
     use crate::search_index::schema;
+
+    fn window_fixture() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        schema::run_migrations(&db).unwrap();
+        db.execute_batch(
+            r#"
+            INSERT INTO sources(id, name, base_path) VALUES (1, 'codex', '/a'), (2, 'claude', '/b');
+            INSERT INTO projects(id, source_id, slug, display_path, display_name)
+              VALUES (1, 1, 'p', '/p', 'p'), (2, 2, 'q', '/q', 'q');
+            INSERT INTO sessions(id, project_id, source_id, provider_session_id, source_path)
+              VALUES (1, 1, 1, 'a', '/a'), (2, 2, 2, 'b', '/b');
+            INSERT INTO messages(session_id, source_id, role, seq, is_sidechain) VALUES
+              (1, 1, 'user', 0, 0), (1, 1, 'assistant', 2, 0), (1, 1, 'user', 3, 1),
+              (1, 1, 'assistant', 8, 0), (1, 1, 'user', 9, 1), (1, 1, 'user', 23, 0),
+              (1, 1, 'assistant', 45, 0), (1, 1, 'user', 46, 1), (2, 2, 'user', 4, 1);
+            PRAGMA query_only = ON;
+            "#,
+        )
+        .unwrap();
+        db
+    }
+
+    fn assert_page(page: MessagePage, seqs: &[i64], earlier: bool, later: bool) {
+        assert!(page.items.iter().map(|m| m.seq).eq(seqs.iter().copied()));
+        assert_eq!((page.has_earlier, page.has_later), (earlier, later));
+    }
+
+    #[test]
+    fn message_window_counts_visible_neighbors_across_gaps() {
+        let db = window_fixture();
+        let around = |seq, before, after| {
+            let window = MessageWindow::Around { seq, before, after };
+            get_message_window(&db, "codex", "/a", window).unwrap()
+        };
+        assert_page(around(8, 1, 1), &[2, 8, 23], true, true);
+        assert_page(around(8, 2, 2), &[0, 2, 8, 23, 45], false, false);
+        assert_page(around(0, 0, 0), &[0], false, true);
+        assert_page(around(45, 0, 0), &[45], true, false);
+        assert_page(around(23, 20, 20), &[0, 2, 8, 23, 45], false, false);
+    }
+
+    #[test]
+    fn message_window_tail_orders_visible_rows_and_handles_empty_session() {
+        let db = window_fixture();
+        let tail = |n| get_message_window(&db, "codex", "/a", MessageWindow::Tail(n)).unwrap();
+        assert_page(tail(1), &[45], true, false);
+        assert_page(tail(3), &[8, 23, 45], true, false);
+        assert_page(tail(5), &[0, 2, 8, 23, 45], false, false);
+        let empty = get_message_window(&db, "claude", "/b", MessageWindow::Tail(50)).unwrap();
+        assert_page(empty, &[], false, false);
+    }
+
+    #[test]
+    fn message_window_requires_exact_session_and_visible_anchor() {
+        let db = window_fixture();
+        for (provider, path, seq) in [
+            ("claude", "/a", 0),
+            ("codex", "/b", 0),
+            ("codex", "/a", 3),
+            ("codex", "/a", 7),
+            ("codex", "/a", i64::MAX),
+        ] {
+            let window = MessageWindow::Around {
+                seq,
+                before: 2,
+                after: 2,
+            };
+            assert!(matches!(
+                get_message_window(&db, provider, path, window),
+                Err(SearchIndexError::NotFound(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn message_window_rejects_invalid_limits_before_arithmetic() {
+        let db = window_fixture();
+        for window in [
+            MessageWindow::Tail(0),
+            MessageWindow::Tail(51),
+            MessageWindow::Around {
+                seq: 0,
+                before: 21,
+                after: 0,
+            },
+            MessageWindow::Around {
+                seq: 0,
+                before: 0,
+                after: usize::MAX,
+            },
+        ] {
+            assert!(get_message_window(&db, "codex", "/a", window).is_err());
+        }
+    }
 
     #[test]
     fn list_projects_merges_same_path_across_sources() {

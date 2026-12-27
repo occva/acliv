@@ -2,6 +2,7 @@ mod actions;
 mod app;
 mod config;
 mod i18n;
+mod mcp;
 mod platform;
 mod perf;
 mod services;
@@ -86,8 +87,15 @@ pub(crate) fn setup_menus(cx: &App) {
     ]);
 }
 
-
 fn main() {
+    // MCP clients may start while the GUI holds the single-instance lock.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("mcp")) {
+        if let Err(error) = mcp::run() {
+            eprintln!("acliv mcp: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     perf::init();
     let _instance_lock = match single_instance::acquire_app_data() {
         Ok(Some(lock)) => Some(lock),

@@ -38,9 +38,9 @@ pub use cleanup::history_cleanup_projects;
 pub use error::SearchIndexError;
 pub use types::{
     IndexedMessage, IndexedProjectOption, IndexedSession, IndexedSourceSnapshot,
-    IndexedStartupSnapshot, PagedIndexedSessionsResult, RebuildSearchIndexResult,
-    RefreshSearchIndexResult, SearchContentResult, SearchIndexChangeStatus, SearchIndexStatus,
-    StartupIndexSnapshot,
+    IndexedStartupSnapshot, MessagePage, MessageWindow, PagedIndexedSessionsResult,
+    RebuildSearchIndexResult, RefreshSearchIndexResult, SearchContentResult, SearchIndexChangeStatus,
+    SearchIndexStatus, StartupIndexSnapshot,
 };
 
 static INDEX_WRITE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
@@ -68,6 +68,18 @@ fn empty_index_status() -> SearchIndexStatus {
 
 fn search_db_exists() -> bool {
     db::db_path().exists()
+}
+
+/// Returns false for a missing or uninitialized index, without migrating or counting rows.
+pub fn check_readonly_index() -> Result<bool, String> {
+    if !db::db_path()
+        .try_exists()
+        .map_err(|e| format!("Failed to inspect search DB path: {e}"))?
+    {
+        return Ok(false);
+    }
+    let connection = db::open_readonly_connection()?;
+    schema::check_readonly_schema(&connection)
 }
 
 pub fn rebuild_index() -> Result<RebuildSearchIndexResult, String> {
@@ -345,6 +357,20 @@ pub fn get_indexed_session_messages(
     query::get_session_messages(&connection, provider_id, source_path)
 }
 
+pub fn get_indexed_message_window(
+    provider_id: &str,
+    source_path: &str,
+    window: MessageWindow,
+) -> Result<MessagePage, SearchIndexError> {
+    let mut connection = db::open_readonly_connection()
+        .map_err(|e| SearchIndexError::internal(format!("Failed to open search DB: {e}")))?;
+    // Keep session lookup and both sides of the cursor on the same snapshot during refresh.
+    let snapshot = connection
+        .transaction()
+        .map_err(|e| SearchIndexError::internal(format!("Failed to start index read: {e}")))?;
+    query::get_message_window(&snapshot, provider_id, source_path, window)
+}
+
 pub fn search_content(
     query: &str,
     limit: usize,
@@ -410,6 +436,8 @@ mod tests {
         let index_dir = tempdir.path().join("missing-index");
         let _env = EnvGuard::set_many(&[("ACLIV_INDEX_DIR", index_dir.to_string_lossy().as_ref())]);
 
+        assert!(!check_readonly_index().expect("missing index"));
+        assert!(!index_dir.exists());
         let status = get_index_status().expect("status");
         assert!(!status.ready);
         assert_eq!(status.sessions_count, 0);
@@ -441,6 +469,33 @@ mod tests {
         .expect("search");
         assert_eq!(search.total_count, 0);
         assert!(search.hits.is_empty());
+    }
+
+    #[test]
+    fn readonly_index_distinguishes_uninitialized_and_empty_from_incompatible() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        assert!(!schema::check_readonly_schema(&db).unwrap());
+        schema::run_migrations(&db).unwrap();
+        assert!(schema::check_readonly_schema(&db).unwrap());
+        db.execute_batch("PRAGMA user_version = 1").unwrap();
+        assert!(schema::check_readonly_schema(&db).is_err());
+    }
+
+    #[test]
+    fn readonly_index_rejects_missing_message_search_and_stats_schema() {
+        for change in [
+            "DROP TABLE messages",
+            "ALTER TABLE messages DROP COLUMN truncated",
+            "DROP TABLE messages_fts",
+            "DROP TABLE messages_fts; CREATE TABLE messages_fts(search_text TEXT)",
+            "DROP TABLE sync_log",
+        ] {
+            let db = rusqlite::Connection::open_in_memory().unwrap();
+            schema::run_migrations(&db).unwrap();
+            db.execute_batch(change).unwrap();
+            db.execute_batch("PRAGMA query_only = ON").unwrap();
+            assert!(schema::check_readonly_schema(&db).is_err(), "{change}");
+        }
     }
 
     #[test]

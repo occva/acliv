@@ -23,6 +23,14 @@ acliv 是一个 AI CLI 会话历史查看器，帮助你在一个界面中浏览
 
 桌面安装包可从 [GitHub Releases](https://github.com/occva/acliv/releases/latest) 下载。
 
+## AI 接入
+
+**macOS 桌面端** 在「设置 → AI 接入」中选择「复制配置」，把 `acliv` 条目合并到 AI 工具的 `mcpServers`，重新连接后调用 `get_stats`。配置包含应用路径和访问密钥 `ACLIV_MCP_TOKEN`，请妥善保存。多个工具可共用同一份配置。确认重置密钥后，旧配置立即失效。关闭「需要访问密钥」后可复制免认证配置，本机同一用户的工具均可读取会话索引。
+
+**Web / Docker** 将 [acliv Skill 目录](assets/skills/acliv/) 整体复制到 Agent 的 Skill 目录。为 Agent 配置 `ACLIV_BASE_URL` 和服务启动时 `.env` 中的 `ACLIV_WEB_PASSWORD`，无需另外获取 Token。远程连接使用 HTTPS 或映射到本机回环地址的可信隧道。服务端须启用认证并支持 `readOnly` 登录。Skill 使用的会话只允许查询，密码本身仍可登录管理界面，只交给可信的 Agent。
+
+两端可搜索、列出项目和会话、读取消息、查询统计。桌面 MCP 通过 stdio 运行，关闭窗口后仍能查询已建索引。打开桌面应用可同步新消息。请留意客户端可能把历史内容发送给云端模型。详见 [接入与配置](docs/extensions/cli-mcp.md)。
+
 ## 本地开发
 
 环境要求：Node.js 18+、Rust stable。

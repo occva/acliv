@@ -12,6 +12,22 @@ pub(crate) const SETTINGS_T: &[(&str, &str)] = &[
     ("设置", "Settings"),
     ("关闭", "Close"),
     ("通用", "General"),
+    ("AI 接入", "AI access"),
+    ("让 AI 搜索和阅读本机历史对话，无法修改或删除。", "Give AI read-only access to your local conversation history."),
+    ("连接 AI 工具", "Connect an AI tool"),
+    ("将配置粘贴到 AI 工具的 MCP 设置中。", "Paste the configuration into your AI tool’s MCP settings."),
+    ("复制配置", "Copy config"),
+    ("已复制，请粘贴到 AI 工具的 MCP 设置中", "Copied. Paste into your AI tool’s MCP settings."),
+    ("已生成连接配置", "Configuration created"),
+    ("其他 AI 工具可复用已保存的配置。", "Use your saved configuration for other AI tools."),
+    ("重置密钥…", "Reset key…"),
+    ("重置访问密钥？", "Reset access key?"),
+    ("旧配置将立即失效，所有工具都要换用新配置。", "The old configuration will stop working immediately. Update all connected tools."),
+    ("取消", "Cancel"),
+    ("重置并复制", "Reset and copy"),
+    ("需要访问密钥", "Require access key"),
+    ("密钥包含在配置中，请妥善保存。", "The configuration includes your key. Keep it private."),
+    ("本机当前用户下的所有工具都能读取对话。", "Any tool running under your local account can read conversations."),
     ("索引", "Index"),
     ("历史清理", "History cleanup"),
     ("选择清理会话", "Select conversations"),
@@ -102,7 +118,8 @@ fn t(zh: &'static str) -> &'static str {
 
 fn settings_action<F>(
     id: &'static str,
-    label: impl IntoElement,
+    label: &'static str,
+    icon: Option<UiIcon>,
     enabled: bool,
     p: theme::Palette,
     cx: &mut Context<PrototypeApp>,
@@ -113,6 +130,8 @@ where
 {
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label)
         .h(px(32.))
         .flex_none()
         .flex()
@@ -137,6 +156,7 @@ where
                 handler(this, cx);
             }
         }))
+        .when_some(icon, |button, icon| button.child(Icon::new(icon).with_size(px(12.))))
         .child(label)
 }
 
@@ -172,6 +192,7 @@ fn settings_tab_icon(tab: SettingsTab) -> UiIcon {
         SettingsTab::Cleanup => UiIcon::Trash2,
         SettingsTab::Sessions => UiIcon::MessageSquare,
         SettingsTab::Providers => UiIcon::FolderOpen,
+        SettingsTab::Mcp => UiIcon::Sparkles,
         SettingsTab::About => UiIcon::Info,
     }
 }
@@ -185,6 +206,7 @@ impl PrototypeApp {
             (SettingsTab::Cleanup, "历史清理"),
             (SettingsTab::Sessions, "会话"),
             (SettingsTab::Providers, "数据来源"),
+            (SettingsTab::Mcp, "AI 接入"),
             (SettingsTab::About, "关于"),
         ];
         let current_title =
@@ -584,6 +606,7 @@ impl PrototypeApp {
             SettingsTab::Cleanup => self.render_settings_cleanup(cx).into_any_element(),
             SettingsTab::Sessions => return self.render_settings_sessions(cx).into_any_element(),
             SettingsTab::Providers => self.render_settings_providers(cx).into_any_element(),
+            SettingsTab::Mcp => self.render_settings_mcp(cx).into_any_element(),
             SettingsTab::About => self.render_settings_about(cx),
         };
         div()
@@ -596,6 +619,127 @@ impl PrototypeApp {
             .pb(px(24.))
             .child(body)
             .into_any_element()
+    }
+
+    fn render_settings_mcp(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::settings_palette(cx.theme().mode);
+        let required = self.mcp_auth.required;
+        let has_key = required && self.mcp_auth.configured();
+        let confirming = has_key && self.confirm_mcp_reset;
+        let (title, hint, action, icon) = if confirming {
+            (
+                t("重置访问密钥？"),
+                t("旧配置将立即失效，所有工具都要换用新配置。"),
+                t("重置并复制"),
+                UiIcon::Copy,
+            )
+        } else if has_key {
+            (
+                t("已生成连接配置"),
+                t("其他 AI 工具可复用已保存的配置。"),
+                t("重置密钥…"),
+                UiIcon::RotateCcw,
+            )
+        } else {
+            (
+                t("连接 AI 工具"),
+                t("将配置粘贴到 AI 工具的 MCP 设置中。"),
+                t("复制配置"),
+                UiIcon::Copy,
+            )
+        };
+        let note = |text| {
+            div()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(p.secondary_foreground)
+                .child(text)
+        };
+        let connection = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().text_size(px(14.)).child(title))
+                    .child(note(hint).when(confirming, |hint| hint.text_color(p.accent_red))),
+            )
+            .when(confirming, |row| {
+                row.child(settings_action(
+                    "mcp-cancel-reset",
+                    t("取消"),
+                    None,
+                    true,
+                    p,
+                    cx,
+                    |this, cx| {
+                        this.confirm_mcp_reset = false;
+                        cx.notify();
+                    },
+                ))
+            })
+            .child(settings_action(
+                "mcp-copy-config",
+                action,
+                Some(icon),
+                true,
+                p,
+                cx,
+                move |this, cx| {
+                    if has_key && !confirming {
+                        this.confirm_mcp_reset = true;
+                    } else {
+                        match this.mcp_auth.client_config() {
+                            Ok(config) => {
+                                this.confirm_mcp_reset = false;
+                                this.copy_text(config, t("已复制，请粘贴到 AI 工具的 MCP 设置中"), cx);
+                            }
+                            Err(error) => this.show_toast(format!("MCP: {error}"), true, cx),
+                        }
+                    }
+                    cx.notify();
+                },
+            ));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(note(t("让 AI 搜索和阅读本机历史对话，无法修改或删除。")))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.card)
+                    .child(connection)
+                    .child(self.render_setting_switch(
+                        "mcp-auth",
+                        t("需要访问密钥"),
+                        if required {
+                            t("密钥包含在配置中，请妥善保存。")
+                        } else {
+                            t("本机当前用户下的所有工具都能读取对话。")
+                        },
+                        required,
+                        |this, cx| {
+                            this.confirm_mcp_reset = false;
+                            if let Err(error) = this.mcp_auth.toggle() {
+                                this.show_toast(format!("MCP: {error}"), true, cx);
+                            }
+                            cx.notify();
+                        },
+                        cx,
+                    )),
+            )
     }
 
     pub(crate) fn render_settings_about(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -738,12 +882,8 @@ impl PrototypeApp {
                     )
                     .child(settings_action(
                         "update-check",
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(Icon::new(UiIcon::RotateCw).with_size(px(12.)))
-                            .child(button_label),
+                        button_label,
+                        Some(UiIcon::RotateCw),
                         !busy,
                         p,
                         cx,
@@ -1093,6 +1233,9 @@ impl PrototypeApp {
         let p = theme::settings_palette(cx.theme().mode);
         div()
             .id(id)
+            .role(Role::Switch)
+            .aria_label(label)
+            .aria_toggled(if checked { Toggled::True } else { Toggled::False })
             .min_h(px(58.))
             .flex_shrink_0()
             .flex()
@@ -1371,6 +1514,7 @@ impl PrototypeApp {
                         } else {
                             t("同步")
                         },
+                        None,
                         !busy,
                         p,
                         cx,
@@ -1383,6 +1527,7 @@ impl PrototypeApp {
                         } else {
                             t("重建")
                         },
+                        None,
                         !busy,
                         p,
                         cx,
@@ -1391,6 +1536,7 @@ impl PrototypeApp {
                     .child(settings_action(
                         "open-cleanup-tab",
                         t("历史清理"),
+                        None,
                         true,
                         p,
                         cx,

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
+use subtle::ConstantTimeEq;
 use tokio::task::spawn_blocking;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -25,6 +26,7 @@ use acliv_core::{paths, search_index, session_manager};
 struct AppState {
     auth_enabled: bool,
     auth_token: String,
+    readonly_token: String,
     auth_username: String,
     auth_password: String,
     index_html_path: PathBuf,
@@ -123,6 +125,16 @@ struct SessionMessagesRequest {
 struct AuthLoginRequest {
     username: String,
     password: String,
+    #[serde(default)]
+    scope: AuthScope,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum AuthScope {
+    #[default]
+    Admin,
+    ReadOnly,
 }
 
 #[derive(Debug, Serialize)]
@@ -130,12 +142,14 @@ struct AuthLoginRequest {
 struct AuthLoginResponse {
     token: String,
     username: String,
+    scope: AuthScope,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AuthVerifyResponse {
     username: String,
+    scope: AuthScope,
 }
 
 #[derive(Debug, Serialize)]
@@ -197,10 +211,10 @@ impl GhcrImageRef {
             .trim_start_matches("http://")
             .trim_end_matches('/');
         let Some(repository) = image.strip_prefix("ghcr.io/") else {
-            return Err(AppError::bad_request(
-                "Docker update check only supports ghcr.io images",
-            )
-            .with_code("update.unsupported_image"));
+            return Err(
+                AppError::bad_request("Docker update check only supports ghcr.io images")
+                    .with_code("update.unsupported_image"),
+            );
         };
         let repository = repository
             .split(['@', ':'])
@@ -219,7 +233,10 @@ impl GhcrImageRef {
     }
 
     fn manifest_url(&self, reference: &str) -> String {
-        format!("https://ghcr.io/v2/{}/manifests/{reference}", self.repository)
+        format!(
+            "https://ghcr.io/v2/{}/manifests/{reference}",
+            self.repository
+        )
     }
 
     fn blob_url(&self, digest: &str) -> String {
@@ -374,48 +391,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState {
         auth_enabled,
         auth_token,
+        readonly_token: generate_secret(48),
         auth_username,
         auth_password,
         index_html_path: index_html.clone(),
     };
-    let protected_routes = Router::new()
-        .route("/auth/verify", get(verify_auth))
-        .route("/sessions", get(list_sessions))
-        .route("/provider/paths", get(list_provider_paths))
-        .route("/provider/path", post(set_provider_path))
-        .route("/provider/path/reset", post(reset_provider_path))
-        .route("/search/index/status", get(get_search_index_status))
-        .route("/search/index/changes", get(has_search_index_changes))
-        .route("/search/index/rebuild", post(rebuild_search_index))
-        .route("/search/index/refresh", post(refresh_search_index))
-        .route("/search/content", post(search_content))
-        .route("/search/index/sessions", get(list_indexed_sessions))
-        .route(
-            "/search/index/sessions/page",
-            get(list_indexed_sessions_page),
-        )
-        .route("/search/index/projects", get(list_indexed_projects))
-        .route(
-            "/search/index/sessions/by-paths",
-            post(list_indexed_sessions_by_source_paths),
-        )
-        .route(
-            "/search/index/session/messages",
-            post(get_indexed_session_messages),
-        )
-        .route("/session/messages", post(get_session_messages))
-        .route("/session/delete", post(delete_session))
-        .route("/history-cleanup/scan", post(scan_history_cleanup))
-        .route("/history-cleanup/execute", post(execute_history_cleanup))
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
-    let api_routes = Router::new()
-        .route("/health", get(health))
-        .route("/app/version", get(get_app_version))
-        .route("/app/update-check", get(check_app_update))
-        .route("/auth/config", get(get_auth_config))
-        .route("/auth/login", post(login_auth))
-        .merge(protected_routes);
-
+    let api_routes = api_routes(&state);
     let static_service = ServeDir::new(&frontend_dist).append_index_html_on_directories(true);
     let icon_file = frontend_dist.join("icon.png");
 
@@ -430,6 +411,57 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(socket).await?;
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+fn api_routes(state: &AppState) -> Router<AppState> {
+    // Only explicitly listed indexed reads accept a Skill session. Keep raw
+    // provider reads and all mutations behind admin authentication.
+    let indexed_routes = Router::new()
+        .route("/auth/verify", get(verify_auth))
+        .route("/search/index/status", get(get_search_index_status))
+        .route("/search/index/changes", get(has_search_index_changes))
+        .route("/search/content", post(search_content))
+        .route(
+            "/search/index/sessions/page",
+            get(list_indexed_sessions_page),
+        )
+        .route("/search/index/projects", get(list_indexed_projects))
+        .route(
+            "/search/index/sessions/by-paths",
+            post(list_indexed_sessions_by_source_paths),
+        )
+        .route(
+            "/search/index/session/messages",
+            post(get_indexed_session_messages),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_auth::<true>,
+        ));
+    let protected_routes = Router::new()
+        .route("/search/index/sessions", get(list_indexed_sessions))
+        .route("/sessions", get(list_sessions))
+        .route("/provider/paths", get(list_provider_paths))
+        .route("/provider/path", post(set_provider_path))
+        .route("/provider/path/reset", post(reset_provider_path))
+        .route("/search/index/rebuild", post(rebuild_search_index))
+        .route("/search/index/refresh", post(refresh_search_index))
+        .route("/session/messages", post(get_session_messages))
+        .route("/session/delete", post(delete_session))
+        .route("/history-cleanup/scan", post(scan_history_cleanup))
+        .route("/history-cleanup/execute", post(execute_history_cleanup))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_auth::<false>,
+        ));
+    Router::new()
+        .route("/health", get(health))
+        .route("/app/version", get(get_app_version))
+        .route("/app/update-check", get(check_app_update))
+        .route("/auth/config", get(get_auth_config))
+        .route("/auth/login", post(login_auth))
+        .merge(indexed_routes)
+        .merge(protected_routes)
 }
 
 fn resolve_frontend_dist() -> PathBuf {
@@ -757,6 +789,7 @@ async fn login_auth(
             data: AuthLoginResponse {
                 token: state.auth_token.clone(),
                 username: state.auth_username.clone(),
+                scope: AuthScope::Admin,
             },
         }));
     }
@@ -766,7 +799,9 @@ async fn login_auth(
 
     let username = payload.username.trim();
     let password = payload.password.trim();
-    if username != state.auth_username || password != state.auth_password {
+    if username != state.auth_username
+        || !bool::from(password.as_bytes().ct_eq(state.auth_password.as_bytes()))
+    {
         return Err(AppError::unauthorized("Invalid username or password")
             .with_code("auth.invalid_credentials"));
     }
@@ -774,8 +809,12 @@ async fn login_auth(
     Ok(Json(ApiResult {
         ok: true,
         data: AuthLoginResponse {
-            token: state.auth_token.clone(),
-            username: state.auth_username.clone(),
+            token: match payload.scope {
+                AuthScope::Admin => state.auth_token,
+                AuthScope::ReadOnly => state.readonly_token,
+            },
+            username: state.auth_username,
+            scope: payload.scope,
         },
     }))
 }
@@ -792,38 +831,44 @@ async fn get_auth_config(State(state): State<AppState>) -> Json<ApiResult<AuthCo
 
 async fn verify_auth(
     State(state): State<AppState>,
+    axum::Extension(scope): axum::Extension<AuthScope>,
 ) -> Result<Json<ApiResult<AuthVerifyResponse>>, AppError> {
     Ok(Json(ApiResult {
         ok: true,
         data: AuthVerifyResponse {
             username: state.auth_username.clone(),
+            scope,
         },
     }))
 }
 
-async fn require_auth(
+async fn require_auth<const ALLOW_READ_ONLY: bool>(
     State(state): State<AppState>,
-    request: Request<axum::body::Body>,
+    mut request: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    if !state.auth_enabled {
-        return next.run(request).await;
-    }
-
-    let authorized = request
+    let token = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .map(|token| token == state.auth_token)
-        .unwrap_or(false);
-
-    if !authorized {
+        .unwrap_or_default()
+        .as_bytes();
+    let scope = if !state.auth_enabled || bool::from(token.ct_eq(state.auth_token.as_bytes())) {
+        AuthScope::Admin
+    } else if bool::from(token.ct_eq(state.readonly_token.as_bytes())) {
+        if !ALLOW_READ_ONLY {
+            return AppError::forbidden("This operation requires an admin session")
+                .with_code("auth.read_only")
+                .into_response();
+        }
+        AuthScope::ReadOnly
+    } else {
         return AppError::unauthorized("Unauthorized")
             .with_code("auth.missing_token")
             .into_response();
-    }
-
+    };
+    request.extensions_mut().insert(scope);
     next.run(request).await
 }
 
@@ -1206,7 +1251,10 @@ async fn scan_history_cleanup(
         .await
         .map_err(|e| AppError::internal(format!("Failed to scan history cleanup: {e}")))?
         .map_err(AppError::internal)?;
-    Ok(Json(ApiResult { ok: true, data: result }))
+    Ok(Json(ApiResult {
+        ok: true,
+        data: result,
+    }))
 }
 
 async fn execute_history_cleanup(
@@ -1216,7 +1264,10 @@ async fn execute_history_cleanup(
         .await
         .map_err(|e| AppError::internal(format!("Failed to execute history cleanup: {e}")))?
         .map_err(AppError::internal)?;
-    Ok(Json(ApiResult { ok: true, data: result }))
+    Ok(Json(ApiResult {
+        ok: true,
+        data: result,
+    }))
 }
 
 async fn delete_session(
@@ -1239,7 +1290,8 @@ async fn delete_session(
                 Ok(deleted)
             }
             Err(err) => {
-                if search_index::delete_source_missing_indexed_session(&provider_id, &source_path)? {
+                if search_index::delete_source_missing_indexed_session(&provider_id, &source_path)?
+                {
                     Ok(true)
                 } else {
                     Err(err)
@@ -1285,6 +1337,85 @@ fn map_search_index_error(error: search_index::SearchIndexError) -> AppError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn skill_password_login_only_grants_indexed_reads() {
+        let state = AppState {
+            auth_enabled: true,
+            auth_token: generate_secret(48),
+            readonly_token: generate_secret(48),
+            auth_username: "reader".into(),
+            auth_password: generate_secret(24),
+            index_html_path: PathBuf::new(),
+        };
+        let mut credentials =
+            json!({"username": state.auth_username, "password": state.auth_password});
+        let app = api_routes(&state).with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let login = || client.post(format!("{base}/auth/login"));
+        let admin: Value = login()
+            .json(&credentials)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(admin["data"]["scope"], "admin");
+        credentials["scope"] = json!("readOnly");
+        let access: Value = login()
+            .json(&credentials)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let token = access["data"]["token"].as_str().unwrap();
+        let verify: Value = client
+            .get(format!("{base}/auth/verify"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(verify["data"]["scope"], "readOnly");
+        for route in ["sessions", "provider/paths", "search/index/sessions"] {
+            let response = client
+                .get(format!("{base}/{route}"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{route}");
+        }
+        for route in [
+            "session/messages",
+            "session/delete",
+            "provider/path",
+            "history-cleanup/execute",
+        ] {
+            let response = client
+                .post(format!("{base}/{route}"))
+                .bearer_auth(token)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{route}");
+        }
+        credentials["password"] = json!("incorrect");
+        assert_eq!(
+            login().json(&credentials).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        server.abort();
+    }
 
     #[test]
     fn selects_linux_manifest_for_each_supported_architecture() {
